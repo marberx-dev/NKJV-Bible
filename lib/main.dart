@@ -12,7 +12,6 @@ import 'package:biblebookapp/view/screens/dashboard/constants.dart';
 import 'package:biblebookapp/view/screens/free_trail_screen.dart';
 import 'package:biblebookapp/view/screens/multi_select_paywallscreen.dart';
 import 'package:biblebookapp/view/screens/welcome_screen.dart';
-
 import 'package:biblebookapp/view/widget/adhelper.dart';
 import 'package:biblebookapp/constant/app_api_constant.dart';
 import 'package:biblebookapp/view/constants/share_preferences.dart';

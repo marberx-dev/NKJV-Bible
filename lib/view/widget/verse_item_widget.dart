@@ -180,7 +180,8 @@ class _VerseItemWidgetState extends State<VerseItemWidget> {
         ? widget.controller.fontSize.value * 1.6
         : widget.controller.fontSize.value * 1.2;
 
-    final checkColor = CommanColor.lightModePrimary;
+    // Dark Mode: white tick/outline (brown lightModePrimary disappears on parchment).
+    final checkColor = CommanColor.whiteLightModePrimary(context);
     // Multi-select: tick only — no yellow highlight fill.
     final rowBg = bgColor == Colors.transparent ? null : bgColor;
 

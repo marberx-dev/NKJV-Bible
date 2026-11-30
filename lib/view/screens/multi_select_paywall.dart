@@ -106,6 +106,9 @@ class _MultiSelectPaywallState extends State<MultiSelectPaywall> {
   bool _exitOfferVisible = false;
   bool _exitOfferShownOnce = false;
 
+  /// Invisible Exit buy host is on the stack (may linger after cancel-without-event).
+  bool _exitInvisibleHostActive = false;
+
   /// Exit-offer product (GetappInfo field_num 8) — display + claim only.
   ProductDetails? _exitOfferProduct;
   String _exitOfferProductId = '';
@@ -836,21 +839,33 @@ class _MultiSelectPaywallState extends State<MultiSelectPaywall> {
     if (!await SubscriptionScreen.isDashboardIapEnabled()) return;
     if (!mounted) return;
 
-    final ok = await Navigator.of(context).push<bool>(
-      PageRouteBuilder<bool>(
-        opaque: false,
-        barrierDismissible: false,
-        barrierColor: Colors.transparent,
-        pageBuilder: (ctx, _, __) => SubscriptionScreen(
-          sixMonthPlan: _resolvedSixMonth,
-          oneYearPlan: _resolvedOneYear,
-          lifeTimePlan: _resolvedLifetime,
-          checkad: widget.checkad,
-          invisiblePurchaseHost: true,
-          autoStartProductId: productId,
+    // Prior host may linger after Apple cancel with no stream event — pop so
+    // Exit stays usable / Subscribe can run again (does not change buy apply).
+    if (_exitInvisibleHostActive && Navigator.of(context).canPop()) {
+      Navigator.of(context).pop(false);
+      await Future<void>.delayed(const Duration(milliseconds: 80));
+      if (!mounted) return;
+    }
+
+    _exitInvisibleHostActive = true;
+    bool? ok;
+    try {
+      // Passthrough route: no modal barrier, so cancel-without-event cannot freeze Exit.
+      ok = await Navigator.of(context).push<bool>(
+        _ExitInvisiblePurchaseRoute(
+          child: SubscriptionScreen(
+            sixMonthPlan: _resolvedSixMonth,
+            oneYearPlan: _resolvedOneYear,
+            lifeTimePlan: _resolvedLifetime,
+            checkad: widget.checkad,
+            invisiblePurchaseHost: true,
+            autoStartProductId: productId,
+          ),
         ),
-      ),
-    );
+      );
+    } finally {
+      _exitInvisibleHostActive = false;
+    }
 
     // Success → Home + Premium Unlocked. Cancel / no success flag → stay on Exit.
     // Do not use generic entitlement fallback (that sent Cancel → Home).
@@ -2975,4 +2990,22 @@ class _BestValueCardShineState extends State<_BestValueCardShine>
       },
     );
   }
+}
+
+/// Exit Claim invisible host: no modal barrier so Apple cancel-without-event
+/// cannot freeze the Exit sheet. Buy / apply logic stays in [SubscriptionScreen].
+class _ExitInvisiblePurchaseRoute extends PageRouteBuilder<bool> {
+  _ExitInvisiblePurchaseRoute({required Widget child})
+      : super(
+          opaque: false,
+          barrierDismissible: false,
+          barrierColor: Colors.transparent,
+          transitionDuration: Duration.zero,
+          reverseTransitionDuration: Duration.zero,
+          pageBuilder: (context, animation, secondaryAnimation) =>
+              IgnorePointer(child: child),
+        );
+
+  @override
+  Widget buildModalBarrier() => const SizedBox.shrink();
 }

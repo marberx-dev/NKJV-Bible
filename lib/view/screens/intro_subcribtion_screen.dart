@@ -1463,12 +1463,19 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
         _loadingTimeoutTimer?.cancel(); // Cancel any existing timer
         _loadingTimeoutTimer = Timer(const Duration(seconds: 6), () {
           if (!mounted || _buyDaysApplied) return;
-          // Exit Claim: Apple Sign In / sheet often takes >6s. Clearing the
-          // invisible host made the later restored event look like a leftover
-          // → Processing stuck, no Home.
+          // Exit Claim: do not pop the host (late StoreKit success still needs it).
+          // Only drop Processing / re-enable CTA — cancel often sends no event.
           final exitPending = BibleInfo.isExitOfferYearlyProductId(
               _pendingBuyProductId ?? widget.autoStartProductId ?? '');
-          if (widget.invisiblePurchaseHost && exitPending) return;
+          if (widget.invisiblePurchaseHost && exitPending) {
+            EasyLoading.dismiss();
+            if (mounted) {
+              setState(() {
+                userTap = false;
+              });
+            }
+            return;
+          }
           // UI only: iOS cancel often sends no stream event.
           _clearAbandonedBuyUi();
         });
@@ -3577,10 +3584,19 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
   Future<void> _dismissProcessingIfBuyAbandoned() async {
     if (!_buySheetStarted || _buyDaysApplied) return;
     // Exit Claim: presenting Apple Sign In / sheet triggers resume — do not
-    // treat that as cancel (it cleared `_buySheetStarted` and blocked Home).
+    // pop the host or clear `_buySheetStarted` (that blocked Home). Only drop
+    // Processing so Exit is not frozen under EasyLoading after cancel.
     final exitPending = BibleInfo.isExitOfferYearlyProductId(
         _pendingBuyProductId ?? widget.autoStartProductId ?? '');
-    if (widget.invisiblePurchaseHost && exitPending) return;
+    if (widget.invisiblePurchaseHost && exitPending) {
+      EasyLoading.dismiss();
+      if (mounted) {
+        setState(() {
+          userTap = false;
+        });
+      }
+      return;
+    }
     await Future.delayed(const Duration(milliseconds: 500));
     if (!mounted || _buyDaysApplied) return;
     _clearAbandonedBuyUi();
