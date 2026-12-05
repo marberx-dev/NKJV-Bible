@@ -452,7 +452,8 @@ class DashBoardController extends GetxController with WidgetsBindingObserver {
     goldValue = value.data?.subFields?[1]?.identifier ?? '';
     platinumValue = value.data?.subFields?[2]?.identifier ?? '';
 
-    // Extract exit offer ID — GetappInfo field_num 8 (Exit Offer Yearly).
+    // Exit offers — GetappInfo Identifier 9 (yearly) + 10 (lifetime).
+    // API first; constants are fallback when a field is missing.
     String exitOfferId = BibleInfo.exitOfferPlanid;
     String exitOfferValue = BibleInfo.exitOfferPlanDiscount;
     final exitField =
@@ -461,6 +462,16 @@ class DashBoardController extends GetxController with WidgetsBindingObserver {
     if (exitId.isNotEmpty) exitOfferId = exitId;
     final exitVal = (exitField?.value ?? '').toString().trim();
     if (exitVal.isNotEmpty) exitOfferValue = exitVal;
+
+    String exitOfferLifetimeId = BibleInfo.exitOfferLifetimePlanid;
+    String exitOfferLifetimeValue = BibleInfo.exitOfferLifetimePlanDiscount;
+    final exitLifetimeField =
+        BibleInfo.findExitOfferLifetimeSubField(value.data?.subFields);
+    final exitLifeId =
+        (exitLifetimeField?.identifier ?? '').toString().trim();
+    if (exitLifeId.isNotEmpty) exitOfferLifetimeId = exitLifeId;
+    final exitLifeVal = (exitLifetimeField?.value ?? '').toString().trim();
+    if (exitLifeVal.isNotEmpty) exitOfferLifetimeValue = exitLifeVal;
 
     // Extract coin pack IDs from subFields
     String coinPack1Id = BibleInfo.coinPack1Id; // Default to constant
@@ -492,6 +503,9 @@ class DashBoardController extends GetxController with WidgetsBindingObserver {
       SharPreferences.setString('lifeTimePlan', lifeTimePlan.toString() ?? ""),
       SharPreferences.setString('exitOfferPlan', exitOfferId),
       SharPreferences.setString('exitOfferPlanValue', exitOfferValue),
+      SharPreferences.setString('exitOfferLifetimePlan', exitOfferLifetimeId),
+      SharPreferences.setString(
+          'exitOfferLifetimePlanValue', exitOfferLifetimeValue),
       SharPreferences.setString('coinPack1Id', coinPack1Id),
       SharPreferences.setString('coinPack2Id', coinPack2Id),
       SharPreferences.setString('coinPack3Id', coinPack3Id),

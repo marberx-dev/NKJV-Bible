@@ -218,7 +218,8 @@ class BackgroundApiService {
       await prefs.setString('oneYearPlanvalue', value.data?.subIdentifierOneyearValue ?? '');
       await prefs.setString('lifeTimePlanvalue', value.data?.subIdentifierLifetimeValue ?? '');
       
-      // Extract exit offer ID — GetappInfo field_num 8 (Exit Offer Yearly).
+      // Exit offers — GetappInfo Identifier 9 (yearly) + 10 (lifetime).
+      // API first; constants are fallback when a field is missing.
       String exitOfferId = BibleInfo.exitOfferPlanid;
       String exitOfferValue = BibleInfo.exitOfferPlanDiscount;
       final exitField =
@@ -229,6 +230,20 @@ class BackgroundApiService {
       if (exitVal.isNotEmpty) exitOfferValue = exitVal;
       await prefs.setString('exitOfferPlan', exitOfferId);
       await prefs.setString('exitOfferPlanValue', exitOfferValue);
+
+      String exitOfferLifetimeId = BibleInfo.exitOfferLifetimePlanid;
+      String exitOfferLifetimeValue = BibleInfo.exitOfferLifetimePlanDiscount;
+      final exitLifetimeField =
+          BibleInfo.findExitOfferLifetimeSubField(value.data?.subFields);
+      final exitLifeId =
+          (exitLifetimeField?.identifier ?? '').toString().trim();
+      if (exitLifeId.isNotEmpty) exitOfferLifetimeId = exitLifeId;
+      final exitLifeVal =
+          (exitLifetimeField?.value ?? '').toString().trim();
+      if (exitLifeVal.isNotEmpty) exitOfferLifetimeValue = exitLifeVal;
+      await prefs.setString('exitOfferLifetimePlan', exitOfferLifetimeId);
+      await prefs.setString(
+          'exitOfferLifetimePlanValue', exitOfferLifetimeValue);
       
       // Extract coin pack IDs from subFields
       String coinPack1Id = BibleInfo.coinPack1Id; // Default to constant

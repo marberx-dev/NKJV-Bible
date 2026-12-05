@@ -37,9 +37,13 @@ class BibleInfo {
       'com.balaklrapps.newlivingtranslation.lifetimeadsfree';
   static String subIdentifierTwoYear = twoYearPlanid;
 
-  /// GetappInfo `sub_fields` field_num 8 — Exit Offer Yearly.
+  /// GetappInfo Identifier 9 — Exit Offer Yearly.
   static String exitOfferPlanid =
       'com.balaklrapps.newlivingtranslation.oneyearautoexit';
+
+  /// GetappInfo Identifier 10 — Lifetime Exit Offer (one-time).
+  static String exitOfferLifetimePlanid =
+      'com.balaklrapps.newlivingtranslation.lifetimeadsfree.exitoffer';
 
   static bool isExitOfferYearlyProductId(String productId) {
     final id = productId.toLowerCase();
@@ -48,7 +52,14 @@ class BibleInfo {
         (id.contains('exit') && id.contains('oneyear'));
   }
 
-  /// Prefer oneyearautoexit id, then field_num 8 (if that id), then exitoffer.
+  static bool isExitOfferLifetimeProductId(String productId) {
+    final id = productId.toLowerCase();
+    return productId == exitOfferLifetimePlanid ||
+        id.contains('lifetimeadsfree.exitoffer') ||
+        id.contains('lifetime.exitoffer');
+  }
+
+  /// Prefer oneyearautoexit id, then GetappInfo Identifier 9, then legacy 8.
   static T? findExitOfferSubField<T>(List<T?>? fields) {
     if (fields == null || fields.isEmpty) return null;
     for (final f in fields) {
@@ -58,12 +69,36 @@ class BibleInfo {
         if (isExitOfferYearlyProductId(id)) return f;
       } catch (_) {}
     }
+    T? legacy8;
     for (final f in fields) {
       if (f == null) continue;
       try {
         final num = ((f as dynamic).fieldNum ?? '').toString().trim();
         final id = ((f as dynamic).identifier ?? '').toString();
-        if (num == '8' && id.trim().isNotEmpty) return f;
+        if (id.trim().isEmpty) continue;
+        if (num == '9') return f;
+        if (num == '8') legacy8 ??= f;
+      } catch (_) {}
+    }
+    return legacy8;
+  }
+
+  /// Prefer lifetime exit id, then GetappInfo Identifier 10.
+  static T? findExitOfferLifetimeSubField<T>(List<T?>? fields) {
+    if (fields == null || fields.isEmpty) return null;
+    for (final f in fields) {
+      if (f == null) continue;
+      try {
+        final id = ((f as dynamic).identifier ?? '').toString();
+        if (isExitOfferLifetimeProductId(id)) return f;
+      } catch (_) {}
+    }
+    for (final f in fields) {
+      if (f == null) continue;
+      try {
+        final num = ((f as dynamic).fieldNum ?? '').toString().trim();
+        final id = ((f as dynamic).identifier ?? '').toString();
+        if (num == '10' && id.trim().isNotEmpty) return f;
       } catch (_) {}
     }
     return null;
@@ -76,8 +111,11 @@ class BibleInfo {
   static String twoYearPlanDiscount = '50';
   static String lifeTimePlanDiscount = 'Best Value';
 
-  /// GetappInfo field_num 8 `value` — used when StoreKit has no intro pair.
+  /// GetappInfo Identifier 9 `value` — used when StoreKit has no intro pair.
   static String exitOfferPlanDiscount = '25';
+
+  /// GetappInfo Identifier 10 `value` — lifetime exit discount fallback.
+  static String exitOfferLifetimePlanDiscount = '25';
 
   /// Fallback display discount for AR one-month (paywall 2).
   static String arOneMonthPlanDiscount = '0';
