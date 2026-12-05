@@ -123,6 +123,13 @@ post_install do |installer|
         ## dart: PermissionGroup.criticalAlerts
         # 'PERMISSION_CRITICAL_ALERTS=1'
       ]
+
+      # Podspecs still declare iOS 9–14. Xcode 26 rejects those targets.
+      # Set this after Flutter's pod settings so they do not put the old value back.
+      current = config.build_settings['IPHONEOS_DEPLOYMENT_TARGET']
+      if current.nil? || current.to_f < 15.0
+        config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '15.0'
+      end
     end
   end
 

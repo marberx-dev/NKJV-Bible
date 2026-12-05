@@ -911,8 +911,11 @@ class _SplashScreenState extends State<SplashScreen>
     await SharPreferences.setBoolean(SharPreferences.isLoadBookContent, true);
     if (BibleInfo.isProPaywall && !await BibleInfo.hasActivePremiumPlan()) {
       if (!mounted) return;
+      final intent = await PaywallNavigation.savedOnboardingIntent();
+      if (!mounted) return;
       Get.offAll(
-        () => PaywallNavigation.buildVisiblePaywall(
+        () => PaywallNavigation.paywallForIntent(
+          intent: intent,
           sixMonthPlan: BibleInfo.sixMonthPlanid,
           oneYearPlan: BibleInfo.oneYearPlanid,
           lifeTimePlan: BibleInfo.lifeTimePlanid,

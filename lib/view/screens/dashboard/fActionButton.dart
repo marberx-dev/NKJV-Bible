@@ -826,7 +826,9 @@ class floatingButtonState extends State<floatingButton>
       try {
         await audioPlayer.clearQueuedNext();
       } catch (_) {}
-      Constants.showToast('Sleep timer: end of chapter. Pausing audio.');
+      Constants.showToast(
+          'Sleep timer: end of chapter. Pausing audio.', 3500);
+      await Future.delayed(const Duration(seconds: 2));
       try {
         await audioPlayer.pause();
       } catch (_) {}
@@ -1609,9 +1611,11 @@ class floatingButtonState extends State<floatingButton>
             _sleepEndOfChapter = false;
             _sleepChoiceMinutes = null;
             _sleepTimer?.cancel();
-            await _stop();
             _clearSharedSleep();
-            Constants.showToast('Sleep timer: end of chapter. Pausing audio.');
+            Constants.showToast(
+                'Sleep timer: end of chapter. Pausing audio.', 3500);
+            await Future.delayed(const Duration(seconds: 2));
+            await _stop();
             if (mounted) {
               setState(() {
                 isSpeech = false;
@@ -5621,7 +5625,11 @@ class floatingButtonState extends State<floatingButton>
         audioPlayer.state == PlayerState.playing ||
         isSpeech ||
         ttsState == TtsState.playing;
-    if (playing) Constants.showToast('Sleep timer ended. Pausing audio.');
+    // Toast first + short delay so the message is readable before pause UI.
+    if (playing) {
+      Constants.showToast('Sleep timer ended. Pausing audio.', 3500);
+      await Future.delayed(const Duration(seconds: 2));
+    }
     if (_showTtsUi()) {
       await _pauseTts();
     } else {

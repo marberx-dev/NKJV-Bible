@@ -4,6 +4,7 @@ import 'dart:developer';
 import 'dart:io';
 import 'package:biblebookapp/constant/app_api_constant.dart';
 import 'package:biblebookapp/constant/size_config.dart';
+import 'package:biblebookapp/services/analytics/mixpanel_analytics_service.dart';
 import 'package:biblebookapp/services/background_api_service.dart';
 import 'package:biblebookapp/utils/book_apps_helper.dart';
 import 'package:biblebookapp/utils/debugprint.dart';
@@ -36,6 +37,7 @@ void reloadOpenChapterAfterLibraryChange() {
 class DashBoardController extends GetxController with WidgetsBindingObserver {
   final webViewLoading = false.obs;
   final webViewKey = GlobalKey().obs;
+  String? _lastChapterReadTracked;
 
   /// Internet Connectivity checker
   final Connectivity _connectivity = Connectivity();
@@ -1387,6 +1389,17 @@ class DashBoardController extends GetxController with WidgetsBindingObserver {
       }
       if (isFetchContent.value) {
         isFetchContent.value = false;
+      }
+      final book = selectedBook.value.toString();
+      final chapter = uiCh <= 0 ? 1 : uiCh;
+      final key = '$book:$chapter';
+      if (book.isNotEmpty && _lastChapterReadTracked != key) {
+        _lastChapterReadTracked = key;
+        unawaited(MixpanelAnalyticsService.trackChapterRead(
+          bibleVersion: BibleInfo.bible_shortName,
+          book: book,
+          chapter: chapter,
+        ));
       }
     }
   }

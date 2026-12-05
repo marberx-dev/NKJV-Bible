@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:ui' as ui;
 import 'package:biblebookapp/core/notifiers/download.notifier.dart';
@@ -1655,6 +1656,13 @@ class _SettingScreenState extends State<SettingScreen>
                         return;
                       }
                       // If online, proceed directly without showing toast
+                      unawaited(MixpanelAnalyticsService.trackReviewPromptShown(
+                        trigger: 'settings',
+                      ));
+                      unawaited(MixpanelAnalyticsService.trackAppRated(
+                        trigger: 'settings',
+                        rating: 5,
+                      ));
                       _requestReview();
                     },
                     child: Row(

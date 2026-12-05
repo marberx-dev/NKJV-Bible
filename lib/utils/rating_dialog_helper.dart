@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:biblebookapp/services/analytics/mixpanel_analytics_service.dart';
 import 'package:biblebookapp/utils/network_error_message.dart';
 import 'package:biblebookapp/view/widget/thanks_for_love_rating_dialog_content.dart';
 import 'package:biblebookapp/view/constants/colors.dart';
@@ -47,6 +50,9 @@ class RatingDialogHelper {
     }
 
     debugPrint('RatingDialogHelper: Showing rating dialog');
+    unawaited(MixpanelAnalyticsService.trackReviewPromptShown(
+      trigger: 'first_share',
+    ));
 
     // Await showDialog to ensure dialog is shown and wait for user interaction
     // This will pause execution until dialog is dismissed
@@ -68,6 +74,10 @@ class RatingDialogHelper {
               onClose: () => Navigator.of(dialogContext).pop(),
               onRate: () async {
                 Navigator.pop(dialogContext);
+                unawaited(MixpanelAnalyticsService.trackAppRated(
+                  trigger: 'first_share',
+                  rating: 5,
+                ));
                 await SharPreferences.setString('OpenAd', '1');
                 final hasInternet =
                     await InternetConnection().hasInternetAccess;

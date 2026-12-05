@@ -8,6 +8,8 @@ import 'package:biblebookapp/controller/dashboard_controller.dart';
 
 import 'package:biblebookapp/core/notifiers/download.notifier.dart';
 
+import 'package:biblebookapp/services/analytics/mixpanel_analytics_service.dart';
+import 'package:biblebookapp/services/analytics/mixpanel_event_names.dart';
 import 'package:biblebookapp/services/paywall_preload_service.dart';
 import 'package:biblebookapp/services/paywall_price_cache.dart';
 import 'package:biblebookapp/services/premium_entitlement_label_sync.dart';
@@ -21,6 +23,7 @@ import 'package:biblebookapp/view/screens/dashboard/constants.dart';
 import 'package:biblebookapp/view/screens/dashboard/home_screen.dart';
 
 import 'package:biblebookapp/view/screens/intro_subcribtion_screen.dart';
+import 'package:biblebookapp/view/screens/paywall_navigation.dart';
 
 import 'package:flutter/material.dart';
 
@@ -54,6 +57,7 @@ class MultiSelectPaywall extends StatefulWidget {
     required this.lifeTimePlan,
     required this.checkad,
     this.selectLifetime = false,
+    this.onboardingIntent,
   });
 
   final String sixMonthPlan;
@@ -66,6 +70,9 @@ class MultiSelectPaywall extends StatefulWidget {
 
   /// Open with the Lifetime card selected (e.g. reading Lifetime prompt).
   final bool selectLifetime;
+
+  /// Onboarding answer: `chat` or `pray` changes headline and benefits only.
+  final String? onboardingIntent;
 
   @override
   State<MultiSelectPaywall> createState() => _MultiSelectPaywallState();
@@ -96,8 +103,8 @@ class _MultiSelectPaywallState extends State<MultiSelectPaywall> {
 
   _AiDur _dur = _AiDur.oneYear;
 
-  /// Exit / win-back sheet (UI only). First ✕ / Continue Free shows it once.
-  /// Only during onboarding (`checkad == 'onboard'`), not Paywall Options.
+  /// Exit / win-back sheet. First close during onboarding shows it once.
+  /// In-app paywall does not pass an onboarding intent, so it stays off.
   static const String _exitOfferConsumedPref = 'ms_exit_offer_consumed';
 
   /// Set by Exit buy success host so MultiSelect can hand off if pop is null.
@@ -121,7 +128,9 @@ class _MultiSelectPaywallState extends State<MultiSelectPaywall> {
   int? _exitOfferPercent;
   String? _exitOfferApiValuePercent;
 
-  bool get _exitOfferEnabled => widget.checkad == 'onboard';
+  bool get _exitOfferEnabled =>
+      widget.checkad == 'onboard' &&
+      (widget.onboardingIntent == 'chat' || widget.onboardingIntent == 'pray');
 
   /// Prevents double Home handoff if host Get.offAll and fallback both fire.
   bool _purchaseSuccessHandoffDone = false;
@@ -168,6 +177,17 @@ class _MultiSelectPaywallState extends State<MultiSelectPaywall> {
       _exitOfferShownOnce = true;
       _exitOfferVisible = true;
     });
+    final intent = widget.onboardingIntent ??
+        await PaywallNavigation.savedOnboardingIntent() ??
+        '';
+    unawaited(MixpanelAnalyticsService.trackExitOfferShown(
+      type: 'gift',
+      paywallType: (intent == MixpanelEnums.intentChat ||
+              intent == MixpanelEnums.intentPray)
+          ? MixpanelEnums.autorenew
+          : MixpanelEnums.onetime,
+      intentAnswer: intent,
+    ));
   }
 
   /// Always [BibleInfo.exitOfferPlanid] (`oneyearautoexit`) — never regular 1Y.
@@ -404,6 +424,23 @@ class _MultiSelectPaywallState extends State<MultiSelectPaywall> {
 
     await SubscriptionScreen.trackAndMarkVisiblePaywallOpen();
 
+    final intent = widget.onboardingIntent ?? '';
+    final paywallType = (intent == MixpanelEnums.intentChat ||
+            intent == MixpanelEnums.intentPray)
+        ? MixpanelEnums.autorenew
+        : MixpanelEnums.onetime;
+    unawaited(MixpanelAnalyticsService.trackPaywallShown(
+      trigger: MixpanelAnalyticsService.triggerFromCheckad(widget.checkad),
+      paywallId: 'autorenew_paywall',
+      paywallType: paywallType,
+      planIdsShown: [
+        _resolvedSixMonth,
+        _resolvedOneYear,
+        _resolvedLifetime,
+      ],
+      hasTrialOffer: paywallType == MixpanelEnums.autorenew,
+    ));
+
     try {
       Provider.of<DownloadProvider>(context, listen: false).disableAd();
     } catch (_) {}
@@ -426,6 +463,69 @@ class _MultiSelectPaywallState extends State<MultiSelectPaywall> {
   Future<void> _navigateAwayFromPaywall() async {
     if (!mounted) return;
 
+    final intent = widget.onboardingIntent ?? '';
+    final paywallType = (intent == MixpanelEnums.intentChat ||
+            intent == MixpanelEnums.intentPray)
+        ? MixpanelEnums.autorenew
+        : MixpanelEnums.onetime;
+    unawaited(MixpanelAnalyticsService.trackPaywallDismissed(
+      paywallId: 'autorenew_paywall',
+      paywallType: paywallType,
+      trigger: MixpanelAnalyticsService.triggerFromCheckad(widget.checkad),
+      dismissMethod: MixpanelEnums.dismissCloseButton,
+    ));
+
+    // If a buy just granted premium but Home handoff lagged, do not flip ads
+    // back on — that made Close show "Upgrade to Premium" after a real buy.
+    var premiumActive = false;
+    try {
+      if (Get.isRegistered<DashBoardController>()) {
+        premiumActive = Get.find<DashBoardController>().adFree.value;
+      }
+      if (!premiumActive) {
+        final rewarded =
+            await SharPreferences.getBoolean('downloadreward') ?? false;
+        premiumActive = rewarded;
+      }
+      if (!premiumActive) {
+        premiumActive =
+            await SharPreferences.getBoolean('ms_main_paywall_buy_success_v1') ??
+                false;
+      }
+      if (!premiumActive) {
+        premiumActive =
+            await SharPreferences.getBoolean(_exitOfferBuySuccessPref) ?? false;
+      }
+    } catch (_) {}
+    if (premiumActive) {
+      // Close after a real buy → reading Home + Premium Unlocked, not Upgrade.
+      try {
+        EasyLoading.show(status: 'Processing......');
+      } catch (_) {}
+      if (Get.isRegistered<DashBoardController>()) {
+        await Get.find<DashBoardController>().refreshPremiumStatusFromPrefs();
+      }
+      await SharPreferences.setBoolean(SharPreferences.deferUpgradeAlert, true);
+      try {
+        final prefs = await SharedPreferences.getInstance();
+        await prefs.setString('premiumalrt', '1');
+      } catch (_) {}
+      if (!mounted) return;
+      try {
+        await EasyLoading.dismiss();
+      } catch (_) {}
+      Get.offAll(
+        () => HomeScreen(
+          From: 'premium',
+          selectedVerseNumForRead: '',
+          selectedBookForRead: '',
+          selectedChapterForRead: '',
+          selectedBookNameForRead: '',
+          selectedVerseForRead: '',
+        ),
+      );
+      return;
+    }
     try {
       Provider.of<DownloadProvider>(context, listen: false).enableAd();
     } catch (_) {}
@@ -449,6 +549,13 @@ class _MultiSelectPaywallState extends State<MultiSelectPaywall> {
     if (_purchaseSuccessHandoffDone) return;
     _purchaseSuccessHandoffDone = true;
 
+    // Show Processing first so Exit never sits idle while prefs refresh.
+    if (wasPurchase) {
+      try {
+        EasyLoading.show(status: 'Processing......');
+      } catch (_) {}
+    }
+
     if (Get.isRegistered<DashBoardController>()) {
       await Get.find<DashBoardController>().refreshPremiumStatusFromPrefs();
     }
@@ -462,15 +569,9 @@ class _MultiSelectPaywallState extends State<MultiSelectPaywall> {
     }
 
     // AR purchase success (incl. onboard): show Premium Unlocked right away,
-
-    // then go Home. Previously onboard skipped unlock and only left the paywall.
-
+    // then go Home. Keep Processing visible so Exit never sits idle after Apple OK.
     try {
-      await EasyLoading.dismiss();
-    } catch (_) {}
-    await Future<void>.delayed(const Duration(milliseconds: 50));
-    try {
-      await EasyLoading.dismiss();
+      EasyLoading.show(status: 'Processing......');
     } catch (_) {}
 
     await SharPreferences.setBoolean(SharPreferences.deferUpgradeAlert, true);
@@ -494,6 +595,10 @@ class _MultiSelectPaywallState extends State<MultiSelectPaywall> {
     }
 
     if (!mounted) return;
+
+    try {
+      await EasyLoading.dismiss();
+    } catch (_) {}
 
     Get.offAll(
       () => HomeScreen(
@@ -684,6 +789,22 @@ class _MultiSelectPaywallState extends State<MultiSelectPaywall> {
     return _dur == _AiDur.oneYear ? _resolvedOneYear : _resolvedSixMonth;
   }
 
+  void _trackPlanSelected(String planId) {
+    final intent = widget.onboardingIntent ?? '';
+    final paywallType = (intent == MixpanelEnums.intentChat ||
+            intent == MixpanelEnums.intentPray)
+        ? MixpanelEnums.autorenew
+        : MixpanelEnums.onetime;
+    unawaited(MixpanelAnalyticsService.trackPaywallPlanSelected(
+      paywallId: 'autorenew_paywall',
+      paywallType: paywallType,
+      planId: planId,
+      isTrial: paywallType == MixpanelEnums.autorenew &&
+          planId != _resolvedLifetime,
+      trigger: MixpanelAnalyticsService.triggerFromCheckad(widget.checkad),
+    ));
+  }
+
   /// Slot for SubscriptionScreen: 0=6mo, 1=1yr, 2=lifetime.
 
   int get _selectedPlanSlot {
@@ -757,8 +878,20 @@ class _MultiSelectPaywallState extends State<MultiSelectPaywall> {
     return '\$71.88';
   }
 
+  bool get _intentCopy {
+    if (_sel == _PwCard.lifetime) return false;
+    final intent = widget.onboardingIntent;
+    return intent == 'chat' || intent == 'pray';
+  }
+
   String get _headline {
     if (_sel == _PwCard.lifetime) return 'Pay Once. Read Ad-Free.';
+    if (widget.onboardingIntent == 'chat') {
+      return "Ask Anything.\nGet Scripture's Answer.";
+    }
+    if (widget.onboardingIntent == 'pray') {
+      return 'Make Time to Pray\nEvery Day.';
+    }
     if (_dur == _AiDur.oneYear) return 'A Year of Deeper Faith';
     return 'Go Deeper. Every Day.';
   }
@@ -766,6 +899,12 @@ class _MultiSelectPaywallState extends State<MultiSelectPaywall> {
   String get _subhead {
     if (_sel == _PwCard.lifetime) {
       return 'Your reading & study tools, for life.';
+    }
+    if (widget.onboardingIntent == 'chat') {
+      return 'Unlimited AI. Ad-free reading.';
+    }
+    if (widget.onboardingIntent == 'pray') {
+      return 'Bring what is on your heart to God.';
     }
     if (_dur == _AiDur.oneYear) {
       return 'Unlimited Bible AI + ad-free reading.';
@@ -807,10 +946,10 @@ class _MultiSelectPaywallState extends State<MultiSelectPaywall> {
   }
 
   Future<void> _onClose() async {
-    // Close exit offer → back to main paywall (leave only on next close).
+    // Exit offer is once per onboarding. Closing it leaves; it does not
+    // return to the main paywall.
     if (_exitOfferVisible) {
-      if (!mounted) return;
-      setState(() => _exitOfferVisible = false);
+      await _navigateAwayFromPaywall();
       return;
     }
     if (await _shouldShowExitOffer()) {
@@ -823,6 +962,15 @@ class _MultiSelectPaywallState extends State<MultiSelectPaywall> {
   /// Exit sheet CTA — buys oneyearautoexit only (never regular 1Y plan).
   Future<void> _claimExitGift() async {
     if (!mounted) return;
+    // Second tap while buy/handoff is live must not abort success with pop(false).
+    if (_exitInvisibleHostActive || _purchaseSuccessHandoffDone) {
+      final buyOk =
+          await SharPreferences.getBoolean(_exitOfferBuySuccessPref) ?? false;
+      if (buyOk || _purchaseSuccessHandoffDone) {
+        await _onInvisibleHostFinished(true, wasPurchase: true);
+      }
+      return;
+    }
     await _ensureExitOfferProductLoaded();
     if (!mounted) return;
     // Keep Exit offer visible under Processing / Apple sheet (don't flash Main Paywall).
@@ -839,15 +987,22 @@ class _MultiSelectPaywallState extends State<MultiSelectPaywall> {
     if (!await SubscriptionScreen.isDashboardIapEnabled()) return;
     if (!mounted) return;
 
-    // Prior host may linger after Apple cancel with no stream event — pop so
-    // Exit stays usable / Subscribe can run again (does not change buy apply).
-    if (_exitInvisibleHostActive && Navigator.of(context).canPop()) {
-      Navigator.of(context).pop(false);
-      await Future<void>.delayed(const Duration(milliseconds: 80));
-      if (!mounted) return;
+    // Do not pop(false) a live host — that aborted Apple success and left Exit
+    // idle until a second CTA. Ignore re-entry while host is active.
+    if (_exitInvisibleHostActive) {
+      final buyOk =
+          await SharPreferences.getBoolean(_exitOfferBuySuccessPref) ?? false;
+      if (buyOk) {
+        await _onInvisibleHostFinished(true, wasPurchase: true);
+      }
+      return;
     }
 
+    final expiryBefore = await _ownedExpiry();
     _exitInvisibleHostActive = true;
+    try {
+      EasyLoading.show(status: 'Processing......');
+    } catch (_) {}
     bool? ok;
     try {
       // Passthrough route: no modal barrier, so cancel-without-event cannot freeze Exit.
@@ -868,21 +1023,30 @@ class _MultiSelectPaywallState extends State<MultiSelectPaywall> {
     }
 
     // Success → Home + Premium Unlocked. Cancel / no success flag → stay on Exit.
-    // Do not use generic entitlement fallback (that sent Cancel → Home).
     if (!mounted) return;
     if (ok == true) {
       await _onInvisibleHostFinished(true, wasPurchase: true);
       return;
     }
-    await Future<void>.delayed(const Duration(milliseconds: 200));
-    if (!mounted) return;
-    final buyOk =
-        await SharPreferences.getBoolean(_exitOfferBuySuccessPref) ?? false;
-    try {
-      await SharPreferences.setBoolean(_exitOfferBuySuccessPref, false);
-    } catch (_) {}
-    if (buyOk) {
-      await _onInvisibleHostFinished(true, wasPurchase: true);
+    // Retry flag / entitlement — host may pop null/false before prefs write.
+    for (var attempt = 0; attempt < 5; attempt++) {
+      if (attempt > 0) {
+        await Future<void>.delayed(Duration(milliseconds: 200 * attempt));
+      }
+      if (!mounted) return;
+      final buyOk =
+          await SharPreferences.getBoolean(_exitOfferBuySuccessPref) ?? false;
+      if (buyOk) {
+        try {
+          await SharPreferences.setBoolean(_exitOfferBuySuccessPref, false);
+        } catch (_) {}
+        await _onInvisibleHostFinished(true, wasPurchase: true);
+        return;
+      }
+      if (await _localEntitlementLooksActiveAfterBuy(expiryBefore)) {
+        await _onInvisibleHostFinished(true, wasPurchase: true);
+        return;
+      }
     }
   }
 
@@ -912,14 +1076,34 @@ class _MultiSelectPaywallState extends State<MultiSelectPaywall> {
   }) async {
     if (!mounted) return;
     if (ok == true) {
+      try {
+        await SharPreferences.setBoolean('ms_main_paywall_buy_success_v1', false);
+      } catch (_) {}
       await _onInvisibleHostFinished(true, wasPurchase: true);
       return;
     }
-    // Host success path may Get.offAll Home itself — wait so we don't double.
-    await Future<void>.delayed(const Duration(milliseconds: 400));
-    if (!mounted) return;
-    if (await _localEntitlementLooksActiveAfterBuy(expiryBefore)) {
-      await _onInvisibleHostFinished(true, wasPurchase: true);
+    // Host success path may Get.offAll Home itself — retry flag/entitlement
+    // so a null/false pop after a real buy still leaves Main for Home.
+    for (var attempt = 0; attempt < 5; attempt++) {
+      if (attempt > 0) {
+        await Future<void>.delayed(Duration(milliseconds: 200 * attempt));
+      }
+      if (!mounted) return;
+      final buyOk =
+          await SharPreferences.getBoolean('ms_main_paywall_buy_success_v1') ??
+              false;
+      if (buyOk) {
+        try {
+          await SharPreferences.setBoolean(
+              'ms_main_paywall_buy_success_v1', false);
+        } catch (_) {}
+        await _onInvisibleHostFinished(true, wasPurchase: true);
+        return;
+      }
+      if (await _localEntitlementLooksActiveAfterBuy(expiryBefore)) {
+        await _onInvisibleHostFinished(true, wasPurchase: true);
+        return;
+      }
     }
   }
 
@@ -1434,7 +1618,7 @@ class _MultiSelectPaywallState extends State<MultiSelectPaywall> {
       SizedBox(height: isTablet ? 14 : 8),
       // Fixed slots so Month / Year / Lifetime text swaps don't shift layout.
       SizedBox(
-        height: isTablet ? 72 : 56,
+        height: _intentCopy ? (isTablet ? 88 : 72) : (isTablet ? 72 : 56),
         child: AnimatedSwitcher(
           duration: const Duration(milliseconds: 180),
           child: Text(
@@ -2201,10 +2385,13 @@ class _MultiSelectPaywallState extends State<MultiSelectPaywall> {
                     recommended: false,
                     name: '1 Month',
                     price: '$_monthPrice / mo',
-                    onTap: () => setState(() {
-                      _sel = _PwCard.ai;
-                      _dur = _AiDur.sixMonth;
-                    }),
+                    onTap: () {
+                      setState(() {
+                        _sel = _PwCard.ai;
+                        _dur = _AiDur.sixMonth;
+                      });
+                      _trackPlanSelected(_resolvedSixMonth);
+                    },
                     isTablet: isTablet,
                   ),
                   const SizedBox(width: 9),
@@ -2215,10 +2402,13 @@ class _MultiSelectPaywallState extends State<MultiSelectPaywall> {
                     price: '$_yearPrice / yr',
                     anchor: _yearAnchor,
                     badge: saveBadge,
-                    onTap: () => setState(() {
-                      _sel = _PwCard.ai;
-                      _dur = _AiDur.oneYear;
-                    }),
+                    onTap: () {
+                      setState(() {
+                        _sel = _PwCard.ai;
+                        _dur = _AiDur.oneYear;
+                      });
+                      _trackPlanSelected(_resolvedOneYear);
+                    },
                     isTablet: isTablet,
                   ),
                   const SizedBox(width: 9),
@@ -2228,7 +2418,10 @@ class _MultiSelectPaywallState extends State<MultiSelectPaywall> {
                     name: 'Lifetime',
                     price: '$_lifetimePrice once',
                     badge: 'BEST VALUE',
-                    onTap: () => setState(() => _sel = _PwCard.lifetime),
+                    onTap: () {
+                      setState(() => _sel = _PwCard.lifetime);
+                      _trackPlanSelected(_resolvedLifetime);
+                    },
                     isTablet: isTablet,
                   ),
                 ],
@@ -2380,9 +2573,7 @@ class _MultiSelectPaywallState extends State<MultiSelectPaywall> {
                     padding: const EdgeInsets.only(right: 16, top: 8),
                     child: GestureDetector(
                       behavior: HitTestBehavior.opaque,
-                      onTap: () {
-                        setState(() => _exitOfferVisible = false);
-                      },
+                      onTap: _onClose,
                       child: const Padding(
                         padding: EdgeInsets.all(8),
                         child: Opacity(

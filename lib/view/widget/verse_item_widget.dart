@@ -180,10 +180,12 @@ class _VerseItemWidgetState extends State<VerseItemWidget> {
         ? widget.controller.fontSize.value * 1.6
         : widget.controller.fontSize.value * 1.2;
 
-    // Dark Mode: white tick/outline (brown lightModePrimary disappears on parchment).
-    final checkColor = CommanColor.whiteLightModePrimary(context);
-    // Multi-select: tick only — no yellow highlight fill.
-    final rowBg = bgColor == Colors.transparent ? null : bgColor;
+    // Multi-select: highlight only (no leading ticks — ticks shift layout).
+    // Same fill as temp/nav select used in other account apps.
+    final Color? selectionFill =
+        widget.isMultiSelected ? const Color(0xFFf2b272) : null;
+    final rowBg = selectionFill ??
+        (bgColor == Colors.transparent ? null : bgColor);
 
     final verseText = RichText(
       text: TextSpan(
@@ -224,35 +226,9 @@ class _VerseItemWidgetState extends State<VerseItemWidget> {
       ),
     );
 
-    if (!widget.showMultiSelectCheckbox) {
-      return Container(
-        color: rowBg,
-        child: verseText,
-      );
-    }
-
     return Container(
-      padding: const EdgeInsets.symmetric(vertical: 4),
-      decoration: BoxDecoration(
-        color: rowBg,
-        borderRadius: BorderRadius.circular(6),
-      ),
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Padding(
-            padding: const EdgeInsets.only(right: 8, top: 2),
-            child: Icon(
-              widget.isMultiSelected
-                  ? Icons.check_circle
-                  : Icons.circle_outlined,
-              size: 22,
-              color: checkColor,
-            ),
-          ),
-          Expanded(child: verseText),
-        ],
-      ),
+      color: rowBg,
+      child: verseText,
     );
   }
 

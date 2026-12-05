@@ -1091,7 +1091,17 @@ $personalInstruction''';
         ));
         if (!await BibleInfo.shouldSkipChatPrayerCredits()) {
           final chatCost = prayerCost;
-          await WalletService.deductCredits(chatCost);
+          final ok = await WalletService.deductCredits(chatCost);
+          if (ok) {
+            final balance = await WalletService.getCredits();
+            final prefs = await SharedPreferences.getInstance();
+            unawaited(MixpanelAnalyticsService.trackAiCreditsSpent(
+              featureName: 'prayer',
+              creditsSpent: chatCost,
+              creditsBalanceAfter: balance,
+              planId: (prefs.getString('last_iap_product_id') ?? '').trim(),
+            ));
+          }
           if (mounted && requestId == _prayerRequestGeneration) {
             final prefs = await SharedPreferences.getInstance();
             final creditDebitShown =
@@ -1572,7 +1582,17 @@ ${personalInstruction}
           method: 'ai',
         ));
         if (!await BibleInfo.shouldSkipChatPrayerCredits()) {
-          await WalletService.deductCredits(prayerCost);
+          final ok = await WalletService.deductCredits(prayerCost);
+          if (ok) {
+            final balance = await WalletService.getCredits();
+            final prefs = await SharedPreferences.getInstance();
+            unawaited(MixpanelAnalyticsService.trackAiCreditsSpent(
+              featureName: 'prayer',
+              creditsSpent: prayerCost,
+              creditsBalanceAfter: balance,
+              planId: (prefs.getString('last_iap_product_id') ?? '').trim(),
+            ));
+          }
           if (mounted && requestId == _prayerRequestGeneration) {
             final prefs = await SharedPreferences.getInstance();
             final creditDebitShown =

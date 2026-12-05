@@ -703,26 +703,27 @@ class _DailyJourneyScreenState extends State<DailyJourneyScreen> {
                         title: 'Verse of the Day',
                         subtitle: '1 min · Daily reading.',
                         completed: _stepsCompletedToday >= 2,
-                        onTap: () async {
-                          if (_stepsCompletedToday >= 2) {
-                            await _openTodayFaithStep(2);
-                            return;
-                          }
-                          final item = await MoodPrayerLoader.pickItem(
-                              connectionIndex: 1);
-                          if (item != null && mounted) {
-                            await SharPreferences.setInt(
-                                SharPreferences.streakFlowStepsCompletedToday,
-                                2);
-                            await _storeTodaySteps(2);
-                            if (mounted) {
-                              Get.to(() => FaithJourneyStepPager(
-                                    initialStep: 2,
-                                    item: item,
-                                  ));
-                            }
-                          }
-                        },
+                        // Locked until Connection is ticked; never mark steps on open.
+                        onTap: _stepsCompletedToday < 1
+                            ? null
+                            : () async {
+                                if (_stepsCompletedToday >= 2) {
+                                  await _openTodayFaithStep(2);
+                                  return;
+                                }
+                                final todayKey = DateTime.now()
+                                    .toIso8601String()
+                                    .split('T')[0];
+                                final item = await _resolveDayItem(todayKey);
+                                if (item == null || !mounted) return;
+                                Get.to(() => FaithJourneyStepPager(
+                                      initialStep: 2,
+                                      item: item,
+                                      initialSliderValue:
+                                          item.connectionSliderValue,
+                                      stepsCompleted: _stepsCompletedToday,
+                                    ));
+                              },
                         textColor: textColor,
                         panelColor: panelColor,
                         isDark: isDark,
@@ -733,26 +734,27 @@ class _DailyJourneyScreenState extends State<DailyJourneyScreen> {
                         title: 'Devotional',
                         subtitle: '2 min · Insight for today.',
                         completed: _stepsCompletedToday >= 3,
-                        onTap: () async {
-                          if (_stepsCompletedToday >= 3) {
-                            await _openTodayFaithStep(3);
-                            return;
-                          }
-                          final item = await MoodPrayerLoader.pickItem(
-                              connectionIndex: 1);
-                          if (item != null && mounted) {
-                            await SharPreferences.setInt(
-                                SharPreferences.streakFlowStepsCompletedToday,
-                                2);
-                            await _storeTodaySteps(2);
-                            if (mounted) {
-                              Get.to(() => FaithJourneyStepPager(
-                                    initialStep: 3,
-                                    item: item,
-                                  ));
-                            }
-                          }
-                        },
+                        // Locked until Connection is ticked; never mark steps on open.
+                        onTap: _stepsCompletedToday < 1
+                            ? null
+                            : () async {
+                                if (_stepsCompletedToday >= 3) {
+                                  await _openTodayFaithStep(3);
+                                  return;
+                                }
+                                final todayKey = DateTime.now()
+                                    .toIso8601String()
+                                    .split('T')[0];
+                                final item = await _resolveDayItem(todayKey);
+                                if (item == null || !mounted) return;
+                                Get.to(() => FaithJourneyStepPager(
+                                      initialStep: 3,
+                                      item: item,
+                                      initialSliderValue:
+                                          item.connectionSliderValue,
+                                      stepsCompleted: _stepsCompletedToday,
+                                    ));
+                              },
                         textColor: textColor,
                         panelColor: panelColor,
                         isDark: isDark,
@@ -763,26 +765,27 @@ class _DailyJourneyScreenState extends State<DailyJourneyScreen> {
                         title: 'Prayer',
                         subtitle: '2 min · Talk with Him.',
                         completed: _stepsCompletedToday >= 4,
-                        onTap: () async {
-                          if (_stepsCompletedToday >= 4) {
-                            await _openTodayFaithStep(4);
-                            return;
-                          }
-                          final item = await MoodPrayerLoader.pickItem(
-                              connectionIndex: 1);
-                          if (item != null && mounted) {
-                            await SharPreferences.setInt(
-                                SharPreferences.streakFlowStepsCompletedToday,
-                                3);
-                            await _storeTodaySteps(3);
-                            if (mounted) {
-                              Get.to(() => FaithJourneyStepPager(
-                                    initialStep: 4,
-                                    item: item,
-                                  ));
-                            }
-                          }
-                        },
+                        // Locked until Connection is ticked; never mark steps on open.
+                        onTap: _stepsCompletedToday < 1
+                            ? null
+                            : () async {
+                                if (_stepsCompletedToday >= 4) {
+                                  await _openTodayFaithStep(4);
+                                  return;
+                                }
+                                final todayKey = DateTime.now()
+                                    .toIso8601String()
+                                    .split('T')[0];
+                                final item = await _resolveDayItem(todayKey);
+                                if (item == null || !mounted) return;
+                                Get.to(() => FaithJourneyStepPager(
+                                      initialStep: 4,
+                                      item: item,
+                                      initialSliderValue:
+                                          item.connectionSliderValue,
+                                      stepsCompleted: _stepsCompletedToday,
+                                    ));
+                              },
                         textColor: textColor,
                         panelColor: panelColor,
                         isDark: isDark,

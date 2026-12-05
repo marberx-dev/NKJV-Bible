@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:biblebookapp/view/constants/constant.dart';
 import 'package:biblebookapp/view/screens/dashboard/constants.dart';
 import 'package:biblebookapp/view/screens/intro_subcribtion_screen.dart';
@@ -6,6 +8,7 @@ import 'package:biblebookapp/view/screens/yearly_trial_paywall.dart';
 import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:internet_connection_checker_plus/internet_connection_checker_plus.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 /// Routes to the visible paywall UI based on [BibleInfo.paywallShows].
 /// IAP / restore always run through [SubscriptionScreen] (invisible host when multi).
@@ -34,6 +37,7 @@ class PaywallNavigation {
     required String checkad,
     bool fromHomeExitOffer = false,
     bool selectLifetime = false,
+    String? onboardingIntent,
   }) {
     final six = _sixMonthIdForVisiblePaywall(sixMonthPlan);
     final year = _oneYearIdForVisiblePaywall(oneYearPlan);
@@ -52,6 +56,7 @@ class PaywallNavigation {
         lifeTimePlan: lifeTimePlan,
         checkad: checkad,
         selectLifetime: selectLifetime,
+        onboardingIntent: onboardingIntent,
       );
     }
     return SubscriptionScreen(
@@ -60,6 +65,57 @@ class PaywallNavigation {
       lifeTimePlan: lifeTimePlan,
       checkad: checkad,
       fromHomeExitOffer: fromHomeExitOffer,
+    );
+  }
+
+  /// Same choice as onboarding: study / a bit of everything keep the one-time
+  /// paywall. Ask / pray keep the current auto-renew paywall.
+  static Future<String?> savedOnboardingIntent() async {
+    try {
+      final prefs = await SharedPreferences.getInstance();
+      final raw = prefs.getString('faith_survey_v1');
+      if (raw == null || raw.isEmpty) return null;
+      final decoded = jsonDecode(raw);
+      if (decoded is Map) {
+        final purpose = decoded['purpose'];
+        if (purpose is String && purpose.isNotEmpty) return purpose;
+      }
+    } catch (_) {}
+    return null;
+  }
+
+  static bool isOneTimeOnboardingIntent(String? intent) =>
+      intent == 'study' || intent == 'all';
+
+  /// Main paywall for a saved onboarding answer. Study / a bit of everything
+  /// keep the one-time paywall. Ask / pray keep the current auto-renew paywall.
+  static Widget paywallForIntent({
+    required String? intent,
+    required String sixMonthPlan,
+    required String oneYearPlan,
+    required String lifeTimePlan,
+    required String checkad,
+    bool fromHomeExitOffer = false,
+    bool selectLifetime = false,
+  }) {
+    if (isOneTimeOnboardingIntent(intent)) {
+      return SubscriptionScreen(
+        sixMonthPlan: BibleInfo.sixMonthPlanid,
+        oneYearPlan: BibleInfo.oneYearPlanid,
+        lifeTimePlan: BibleInfo.lifeTimePlanid,
+        checkad: checkad,
+        initialSelectedPlanIndex: selectLifetime ? 2 : null,
+        showOnboardingLifetimeExit: true,
+        onboardingIntent: intent,
+      );
+    }
+    return buildVisiblePaywall(
+      sixMonthPlan: sixMonthPlan,
+      oneYearPlan: oneYearPlan,
+      lifeTimePlan: lifeTimePlan,
+      checkad: checkad,
+      fromHomeExitOffer: fromHomeExitOffer,
+      selectLifetime: selectLifetime,
     );
   }
 
@@ -76,8 +132,10 @@ class PaywallNavigation {
       Constants.showToast(_offlinePaywallToast, 3000);
       return null;
     }
+    final intent = await savedOnboardingIntent();
     return Get.to<T>(
-      () => buildVisiblePaywall(
+      () => paywallForIntent(
+        intent: intent,
         sixMonthPlan: sixMonthPlan,
         oneYearPlan: oneYearPlan,
         lifeTimePlan: lifeTimePlan,

@@ -20,6 +20,7 @@ import 'package:biblebookapp/view/screens/dashboard/home_screen.dart';
 import 'package:biblebookapp/view/screens/intro_subcribtion_screen.dart';
 import 'package:biblebookapp/view/screens/paywall_navigation.dart';
 import 'package:biblebookapp/view/screens/onboard_faith_screen.dart';
+import 'package:biblebookapp/view/screens/onboarding_guidance_screen.dart';
 import 'package:biblebookapp/services/paywall_preload_service.dart';
 import 'package:biblebookapp/services/analytics/mixpanel_analytics_service.dart';
 import 'package:flutter/foundation.dart';
@@ -684,14 +685,18 @@ class PreferenceSelectionScreenState extends State<PreferenceSelectionScreen> {
                       alignment: Alignment.centerLeft,
                       child: InkWell(
                         onTap: () {
-                          Get.off(() => OnboardingThemeSelectionScreen(
-                            onThemeSelected: () {
-                              Get.off(() => PreferenceSelectionScreen(
-                                isSetting: false,
-                                selectedbible: widget.selectedbible,
-                              ));
-                            },
-                          ));
+                          if (Navigator.of(context).canPop()) {
+                            Get.back();
+                          } else {
+                            Get.off(() => OnboardingGuidanceScreen(
+                                  onContinue: () {
+                                    Get.off(() => PreferenceSelectionScreen(
+                                          isSetting: false,
+                                          selectedbible: widget.selectedbible,
+                                        ));
+                                  },
+                                ));
+                          }
                         },
                         child: Icon(
                           Icons.arrow_back_ios,
@@ -1524,13 +1529,8 @@ class FaithJourneyDialog {
             child: Container(
               width: double.infinity,
               height: double.infinity,
-              decoration: BoxDecoration(
-                // Parchment with open Bible at the bottom (reference UI).
-                image: const DecorationImage(
-                  image: AssetImage('assets/onboarding/bible_ready_bg.jpg'),
-                  fit: BoxFit.cover,
-                  alignment: Alignment.bottomCenter,
-                ),
+              decoration: const BoxDecoration(
+                color: Color(0xFFF4E9D2),
               ),
               child: SafeArea(
                 child: Padding(
@@ -1675,13 +1675,28 @@ class FaithJourneyDialog {
                               final sixMonthPlan = BibleInfo.sixMonthPlanid;
                               final oneYearPlan = BibleInfo.oneYearPlanid;
                               final lifeTimePlan = BibleInfo.lifeTimePlanid;
+                              final survey = await FaithSurveyRepo().load();
+                              final intent = survey?.purpose;
+                              final oneTime =
+                                  intent == 'study' || intent == 'all';
                               Get.offAll(
-                                  () => PaywallNavigation.buildVisiblePaywall(
-                                        sixMonthPlan: sixMonthPlan,
-                                        oneYearPlan: oneYearPlan,
-                                        lifeTimePlan: lifeTimePlan,
-                                        checkad: 'onboard',
-                                      ),
+                                  () => oneTime
+                                      ? SubscriptionScreen(
+                                          sixMonthPlan: sixMonthPlan,
+                                          oneYearPlan: oneYearPlan,
+                                          lifeTimePlan: lifeTimePlan,
+                                          checkad: 'onboard',
+                                          showOnboardingLifetimeExit: true,
+                                          showExitOnClose: true,
+                                          onboardingIntent: intent,
+                                        )
+                                      : PaywallNavigation.buildVisiblePaywall(
+                                          sixMonthPlan: sixMonthPlan,
+                                          oneYearPlan: oneYearPlan,
+                                          lifeTimePlan: lifeTimePlan,
+                                          checkad: 'onboard',
+                                          onboardingIntent: intent,
+                                        ),
                                   transition:
                                       SubscriptionScreen.paywallRouteTransition,
                                   duration:
@@ -1705,8 +1720,9 @@ class FaithJourneyDialog {
                             decoration: BoxDecoration(
                               gradient: const LinearGradient(
                                 colors: [
-                                  Color(0xFF8A5530),
-                                  Color(0xFF5C3317),
+                                  Color(0xFF763201),
+                                  Color(0xFFD5821F),
+                                  Color(0xFF763201),
                                 ],
                               ),
                               borderRadius: BorderRadius.circular(14),

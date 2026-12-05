@@ -1699,7 +1699,7 @@ class _PdfViewScreenState extends State<PdfViewScreen> {
           //   onPressed: () => _controller.previousPage(),
           // ),
           IconButton(
-            icon: const Icon(Icons.download_rounded),
+            icon: const Icon(Icons.share_rounded),
             onPressed: () {
               saveFileWithShareSheet(widget.filePath);
               // await saveFileToDocumentsOrDownloads(

@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:developer';
 import 'dart:io';
+import 'package:biblebookapp/services/analytics/mixpanel_analytics_service.dart';
 import 'package:biblebookapp/view/constants/share_preferences.dart';
 import 'package:biblebookapp/view/screens/dashboard/home_screen.dart';
 import 'package:flutter/cupertino.dart';
@@ -125,6 +127,11 @@ class NotificationsServices {
     if (payload != null && payload.isNotEmpty) {
       SharPreferences.setString(
           SharPreferences.pendingNotificationAction, payload);
+      final type = payload.contains(':') ? payload.split(':').first : payload;
+      unawaited(MixpanelAnalyticsService.trackNotificationOpened(
+        type: type,
+        source: 'local',
+      ));
       Get.offAll(() => HomeScreen(
             From: 'splash',
             selectedVerseNumForRead: '',

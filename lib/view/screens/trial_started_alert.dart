@@ -1,3 +1,6 @@
+import 'dart:async';
+
+import 'package:biblebookapp/services/analytics/mixpanel_analytics_service.dart';
 import 'package:biblebookapp/services/trial_reminder_ux.dart';
 import 'package:biblebookapp/view/constants/share_preferences.dart';
 import 'package:flutter/material.dart';
@@ -28,6 +31,16 @@ class TrialStartedAlert {
 
     final freeUntil = await TrialReminderUx.markTrialStartedAndScheduleReminder();
     final freeUntilLabel = TrialReminderUx.formatFreeUntil(freeUntil);
+    final planId =
+        (prefs.getString('last_iap_product_id') ?? '').trim();
+    unawaited(MixpanelAnalyticsService.trackTrialStarted(
+      planId: planId,
+      trialDurationDays: 3,
+      priceAfterTrial: 0,
+      currency: 'USD',
+      paywallId: 'autorenew_paywall',
+      trigger: 'onboarding_end',
+    ));
 
     if (!context.mounted) return;
     await showDialog<void>(

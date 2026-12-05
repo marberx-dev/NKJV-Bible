@@ -2002,6 +2002,16 @@ class _HomeScreenState extends State<HomeScreen>
     unawaited(MixpanelAnalyticsService.trackFeatureUsed('highlight'));
     final colorStr = color.value.toString();
     final allSame = verses.every((v) => v.isHighlighted == colorStr);
+    if (!allSame && verses.isNotEmpty) {
+      final v = verses.first;
+      unawaited(MixpanelAnalyticsService.trackHighlightAdded(
+        bibleVersion: BibleInfo.bible_shortName,
+        book: controller.selectedBook.value.toString(),
+        chapter:
+            int.tryParse(controller.selectedChapter.value.toString()) ?? 0,
+        verse: int.tryParse(v.verseNum?.toString() ?? '') ?? 0,
+      ));
+    }
     for (final verse in verses) {
       final content = parseVerseContent(verse.content);
       final listIndex = _contentIndexForVerse(controller, verse);
@@ -3536,6 +3546,17 @@ class _HomeScreenState extends State<HomeScreen>
               }
 
               if (message.isNotEmpty) {
+                unawaited(MixpanelAnalyticsService.trackVerseShared(
+                  surface: 'daily_verse',
+                  channel: 'system_share',
+                  book: todayVerse.book?.toString() ?? '',
+                  chapter: int.tryParse(
+                          dailyVerseUiChapter(todayVerse.chapter).toString()) ??
+                      0,
+                  verse: int.tryParse(
+                          dailyVerseUiVerse(todayVerse.verseNum).toString()) ??
+                      0,
+                ));
                 Share.share(message,
                     sharePositionOrigin: Rect.fromPoints(
                         const Offset(2, 2), const Offset(3, 3)));
@@ -3545,6 +3566,17 @@ class _HomeScreenState extends State<HomeScreen>
             },
             onShareAsImage: () async {
               Navigator.of(context).pop();
+              unawaited(MixpanelAnalyticsService.trackVerseShared(
+                surface: 'daily_verse',
+                channel: 'image',
+                book: todayVerse.book?.toString() ?? '',
+                chapter: int.tryParse(
+                        dailyVerseUiChapter(todayVerse.chapter).toString()) ??
+                    0,
+                verse: int.tryParse(
+                        dailyVerseUiVerse(todayVerse.verseNum).toString()) ??
+                    0,
+              ));
               // Share the same displayed image using RepaintBoundary
               await _shareVerse(todayVerse);
             },
@@ -5561,8 +5593,8 @@ class _HomeScreenState extends State<HomeScreen>
                                           behavior: HitTestBehavior.opaque,
                                           onTap: () {
                                             setState(() {
-                                              // Keep focus clear so only ticks
-                                              // mark selection (no last-tap fill).
+                                              // Keep focus clear; selection is
+                                              // shown via verse highlight fill.
                                               controller.selectedIndex.value =
                                                   -1;
                                               controller.selectedVerseView
@@ -6281,6 +6313,9 @@ class _HomeScreenState extends State<HomeScreen>
 //share and rating
   void showMainFeedbackDialog(BuildContext context) {
     unawaited(_markRatingUiOpening());
+    unawaited(MixpanelAnalyticsService.trackReviewPromptShown(
+      trigger: 'in_app_prompt',
+    ));
     showDialog(
       context: context,
       barrierDismissible: false,
@@ -6456,6 +6491,10 @@ class _HomeScreenState extends State<HomeScreen>
                       return;
                     }
                     await SharPreferences.setString('OpenAd', '1');
+                    unawaited(MixpanelAnalyticsService.trackAppRated(
+                      trigger: 'in_app_prompt',
+                      rating: 5,
+                    ));
                     _requestReview();
                   },
               onMaybeLater: () => Navigator.pop(dialogContext),
@@ -7118,6 +7157,10 @@ class _HomeScreenState extends State<HomeScreen>
             }
           } catch (_) {}
           if (message.isNotEmpty) {
+            unawaited(MixpanelAnalyticsService.trackAppShared(
+              surface: 'home_menu',
+              channel: 'system_share',
+            ));
             Share.share(
               message,
               sharePositionOrigin: Rect.fromPoints(

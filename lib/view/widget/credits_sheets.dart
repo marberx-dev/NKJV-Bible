@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:biblebookapp/services/analytics/mixpanel_analytics_service.dart';
 import 'package:biblebookapp/services/paywall_preload_service.dart';
 import 'package:biblebookapp/services/wallet_service.dart';
 import 'package:biblebookapp/view/constants/constant.dart';
@@ -44,6 +45,12 @@ class CreditsSheets {
     final isLifetime =
         plan == 'platinum' && await BibleInfo.hasActivePremiumPlan();
     final credits = await WalletService.getCredits();
+    final planId = (prefs.getString('last_iap_product_id') ?? plan).trim();
+    unawaited(MixpanelAnalyticsService.trackCreditsExhausted(
+      lastFeature: from == CreditsSheetFrom.chat ? 'ai_chat' : 'prayer',
+      planId: planId,
+      creditsBalance: credits,
+    ));
     unawaited(_RewardAd.preload());
     if (!context.mounted) return;
     await showModalBottomSheet<void>(

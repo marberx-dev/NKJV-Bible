@@ -94,9 +94,9 @@ class _FaithOnboardingScreenState extends State<FaithOnboardingScreen> {
 final _page = PageController();
 final _repo = FaithSurveyRepo();
 final data = FaithSurveyData();
-int step = 0; // 0..4 (5 questions)
+int step = 0; // 0..3 (4 questions)
 bool _hasRequestedNotification = false;
-final Set<String> _purposeSelections = {};
+bool _notificationPermissionTracked = false;
 final Set<String> _challengeSelections = {};
 final Set<String> _growthWaySelections = {};
 
@@ -111,23 +111,22 @@ void initState() {
 super.initState();
 // Notification permission will be requested after 2 questions (step == 2)
 unawaited(MixpanelAnalyticsService.trackOnboardingStepViewed(
-  stepIndex: 0,
+  stepIndex: 1,
   stepName: _mixpanelStepName(0),
+  stepsTotal: 4,
 ));
 }
 
 String _mixpanelStepName(int index) {
   switch (index) {
     case 0:
-      return 'purpose';
+      return 'intent';
     case 1:
-      return 'age';
+      return 'weigh';
     case 2:
-      return 'challenge';
+      return 'freq';
     case 3:
-      return 'frequency';
-    case 4:
-      return 'growth';
+      return 'grow';
     default:
       return 'step_$index';
   }
@@ -152,6 +151,12 @@ return;
 // If user denied (e.g. Don't Allow), keep Settings toggles OFF.
 final permitted =
 status.isGranted || status.isLimited || status.isProvisional;
+if (!_notificationPermissionTracked) {
+  _notificationPermissionTracked = true;
+  unawaited(MixpanelAnalyticsService.trackNotificationPermission(
+    result: permitted ? 'granted' : 'denied',
+  ));
+}
 if (!permitted) {
 await SharPreferences.setBoolean(SharPreferences.isNotificationOn, false);
 await SharPreferences.setBoolean(
@@ -191,11 +196,12 @@ super.dispose();
 }
 
 void _next() async {
-if (step < 4) {
-// Show Apple notification permission AFTER answering the 4th question (when moving from step 3 to step 4)
+if (step < 3) {
+// Notification permission after the reading-frequency question,
+// before the last question.
 if (Platform.isIOS &&
-step == 3 &&
-_isStepAnswered(3) &&
+step == 2 &&
+_isStepAnswered(2) &&
 !_hasRequestedNotification) {
 _hasRequestedNotification = true;
 await _requestNotificationPermission();
@@ -203,56 +209,48 @@ await _requestNotificationPermission();
 
 setState(() => step += 1);
 unawaited(MixpanelAnalyticsService.trackOnboardingStepViewed(
-  stepIndex: step,
+  stepIndex: step + 1,
   stepName: _mixpanelStepName(step),
+  stepsTotal: 4,
 ));
 _page.nextPage(
 duration: const Duration(milliseconds: 250), curve: Curves.easeOut);
 } else {
 await _repo.save(data);
-if (step == 4) {
 // Do NOT set onboarding=true here — set it only when user taps Continue
 // on OnboardingGuidanceScreen, so that closing the app on that screen
 // and reopening sends user back to onboarding instead of empty Home.
 // Request notification permission after completing all questions
 await _requestNotificationPermission();
-
-void goNext() {
-// Do NOT set onboarding here — set it only when user completes theme
-// selection (onThemeSelected), so closing on Theme screen reopens to onboarding.
-unawaited(MixpanelAnalyticsService.trackOnboardingStepViewed(
-  stepIndex: 6,
-  stepName: 'theme',
-));
-Get.to(() => OnboardingThemeSelectionScreen(
-onThemeSelected: () {
-// Do NOT set onboarding here — set it only when user completes
-// preference/category selection (PreferenceSelectionScreen "Start now"
-// or BibleVersionsScreen completion), so closing on that screen
-// reopens to onboarding.
-debugPrint("folders leng - ${BibleInfo.folders.length}");
-if (BibleInfo.folders.length == 1) {
-Get.off(() => PreferenceSelectionScreen(
-isSetting: false,
-selectedbible: BibleInfo.folders.first,
-));
-} else {
-Get.off(() => BibleVersionsScreen(
-from: 'onboard',
-));
+_openGuidance();
 }
-},
-));
 }
 
-unawaited(MixpanelAnalyticsService.trackOnboardingStepViewed(
-  stepIndex: 5,
-  stepName: 'guidance',
-));
-Get.to(() => OnboardingGuidanceScreen(onContinue: goNext));
+Future<void> _skipToDemo() async {
+  await _repo.save(data);
+  if (!_hasRequestedNotification) {
+    _hasRequestedNotification = true;
+    await _requestNotificationPermission();
+  }
+  _openGuidance();
 }
-//if (mounted) Navigator.of(context).maybePop();
-}
+
+void _openGuidance() {
+  void goNext() {
+    debugPrint("folders leng - ${BibleInfo.folders.length}");
+    if (BibleInfo.folders.length == 1) {
+      Get.to(() => PreferenceSelectionScreen(
+            isSetting: false,
+            selectedbible: BibleInfo.folders.first,
+          ));
+    } else {
+      Get.to(() => const BibleVersionsScreen(
+            from: 'onboard',
+          ));
+    }
+  }
+
+  Get.to(() => OnboardingGuidanceScreen(onContinue: goNext));
 }
 
 void _toggleMultiSelect(
@@ -290,12 +288,10 @@ switch (index) {
 case 0:
 return data.purpose != null;
 case 1:
-return data.ageGroup != null;
-case 2:
 return data.challenge != null;
-case 3:
+case 2:
 return data.frequency != null;
-case 4:
+case 3:
 return data.growthWay != null;
 }
 return false;
@@ -372,7 +368,7 @@ bottom: isTablet ? 8 : 6),
 child: _StepperDots(
 page: _page,
 current: step,
-total: 5,
+total: 4,
 activeColor: _brown,
 inactiveColor: _brownLight),
 ),
@@ -392,36 +388,17 @@ child: PageView(
 controller: _page,
 physics: const NeverScrollableScrollPhysics(),
 children: [
-_MultiSelectQuestionPage(
-question:
-'What brings you here today?',
-options: const [
-'Find peace & comfort',
-'Deepen my faith',
-'Build a daily Bible habit',
-"Overcome life's challenges",
-'Grow closer to God',
-],
-selections: _purposeSelections,
-onToggle: (option) => _toggleMultiSelect(
-_purposeSelections,
-option,
-(value) => data.purpose = value,
-),
-),
-_QuestionPage(
-question: 'Which age group are you in?',
-options: const [
-'13–17',
-'18–24',
-'25–34',
-'35–44',
-'45–54',
-'55+'
-],
-getValue: () => data.ageGroup,
-onChanged: (v) =>
-setState(() => data.ageGroup = v),
+_IntentQuestionPage(
+  appName: BibleInfo.bible_shortName,
+  selectedKey: data.purpose,
+  onSelected: (key) {
+    setState(() => data.purpose = key);
+    unawaited(
+      MixpanelAnalyticsService.trackOnboardingIntentSelected(
+        intentAnswer: key,
+      ),
+    );
+  },
 ),
 _MultiSelectQuestionPage(
 question:
@@ -474,9 +451,11 @@ option,
 ),
 ),
 Padding(
-padding: EdgeInsets.fromLTRB(
-16, 12, 16, 20 + mq.padding.bottom),
-child: SizedBox(
+padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
+child: Column(
+mainAxisSize: MainAxisSize.min,
+children: [
+SizedBox(
 width: double.infinity,
 height: isTablet ? 64 : 56,
 child: Container(
@@ -531,6 +510,33 @@ size: isTablet ? 22 : 20,
 ),
 ),
 ),
+Padding(
+  padding: const EdgeInsets.only(top: 4),
+  child: Visibility(
+    visible: step > 0,
+    maintainSize: true,
+    maintainAnimation: true,
+    maintainState: true,
+    child: TextButton(
+      onPressed: _skipToDemo,
+      style: TextButton.styleFrom(
+        minimumSize: const Size(64, 32),
+        padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+      child: const Text(
+        'Skip',
+        style: TextStyle(
+          fontSize: 14,
+          fontWeight: FontWeight.w700,
+          color: Color(0xFF7A5A2C),
+        ),
+      ),
+    ),
+  ),
+),
+],
+),
 ),
 ],
 ),
@@ -545,6 +551,231 @@ size: isTablet ? 22 : 20,
 ),
 );
 }
+}
+
+class _IntentOption {
+  final String key;
+  final String title;
+  final String subtitle;
+  final IconData icon;
+
+  const _IntentOption(this.key, this.title, this.subtitle, this.icon);
+}
+
+/// First personalize question. App name comes from [BibleInfo.bible_shortName].
+class _IntentQuestionPage extends StatelessWidget {
+  final String appName;
+  final String? selectedKey;
+  final ValueChanged<String> onSelected;
+
+  const _IntentQuestionPage({
+    required this.appName,
+    required this.selectedKey,
+    required this.onSelected,
+  });
+
+  static const List<_IntentOption> options = [
+    _IntentOption(
+      'chat',
+      'Ask Bible questions',
+      'Get answers from Scripture',
+      Icons.chat_bubble_outline,
+    ),
+    _IntentOption(
+      'pray',
+      'Pray every day',
+      'Personal prayers, written with you',
+      Icons.volunteer_activism_outlined,
+    ),
+    _IntentOption(
+      'study',
+      'Study Scripture deeply',
+      'Understand every verse',
+      Icons.menu_book_outlined,
+    ),
+    _IntentOption(
+      'all',
+      'A bit of everything',
+      "I'll explore as I go",
+      Icons.auto_awesome,
+    ),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final isTablet = MediaQuery.sizeOf(context).width >= 600;
+    final name = appName.trim().isEmpty ? 'Bible' : appName.trim();
+    final ink = CommanColor.whiteBlack(context);
+    final hint = CommanColor.isDarkTheme(context)
+        ? Colors.white.withOpacity(0.75)
+        : const Color(0xFF5C4033).withOpacity(0.85);
+
+    return Padding(
+      padding: EdgeInsets.symmetric(horizontal: 16, vertical: isTablet ? 8 : 4),
+      child: Column(
+        children: [
+          const SizedBox(height: 4),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 8),
+            child: Text(
+              'What do you want most\nfrom $name?',
+              textAlign: TextAlign.center,
+              style: TextStyle(
+                fontSize: isTablet ? 26 : 22,
+                fontWeight: FontWeight.w700,
+                color: ink,
+                height: 1.25,
+              ),
+            ),
+          ),
+          const SizedBox(height: 8),
+          Text(
+            'Pick the one that matters most',
+            textAlign: TextAlign.center,
+            style: TextStyle(
+              fontSize: isTablet ? 16 : 14,
+              fontWeight: FontWeight.w500,
+              color: hint,
+            ),
+          ),
+          const SizedBox(height: 18),
+          Expanded(
+            child: ListView.separated(
+              physics: const BouncingScrollPhysics(),
+              itemCount: options.length,
+              separatorBuilder: (_, __) => const SizedBox(height: 12),
+              itemBuilder: (context, i) {
+                final option = options[i];
+                final selected = selectedKey == option.key;
+                return _IntentCard(
+                  option: option,
+                  selected: selected,
+                  onTap: () => onSelected(option.key),
+                );
+              },
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+class _IntentCard extends StatelessWidget {
+  final _IntentOption option;
+  final bool selected;
+  final VoidCallback onTap;
+
+  const _IntentCard({
+    required this.option,
+    required this.selected,
+    required this.onTap,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final isTablet = MediaQuery.sizeOf(context).width >= 600;
+    final isDark = CommanColor.isDarkTheme(context);
+    final ink = CommanColor.whiteBlack(context);
+
+    return Material(
+      color: Colors.transparent,
+      child: InkWell(
+        borderRadius: BorderRadius.circular(16),
+        onTap: onTap,
+        child: Ink(
+          decoration: BoxDecoration(
+            color: isDark
+                ? Colors.white.withOpacity(selected ? 0.16 : 0.08)
+                : Colors.white.withOpacity(0.72),
+            borderRadius: BorderRadius.circular(16),
+            border: Border.all(
+              color: selected
+                  ? const Color(0xFF805531)
+                  : (isDark
+                      ? Colors.white.withOpacity(0.28)
+                      : const Color(0xFFE4D3BE)),
+              width: selected ? 1.6 : 1,
+            ),
+          ),
+          padding: EdgeInsets.symmetric(
+            horizontal: 12,
+            vertical: isTablet ? 16 : 12,
+          ),
+          child: Row(
+            children: [
+              Container(
+                width: isTablet ? 52 : 44,
+                height: isTablet ? 52 : 44,
+                decoration: BoxDecoration(
+                  color: const Color(0xFFF3E6D4),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(
+                  option.icon,
+                  color: const Color(0xFF8A5A32),
+                  size: isTablet ? 26 : 22,
+                ),
+              ),
+              const SizedBox(width: 12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      option.title,
+                      style: TextStyle(
+                        fontSize: isTablet ? 18 : 16,
+                        fontWeight: FontWeight.w700,
+                        color: ink,
+                      ),
+                    ),
+                    const SizedBox(height: 2),
+                    Text(
+                      option.subtitle,
+                      style: TextStyle(
+                        fontSize: isTablet ? 14 : 13,
+                        fontWeight: FontWeight.w500,
+                        color: isDark
+                            ? Colors.white.withOpacity(0.7)
+                            : const Color(0xFF8A7460),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+              const SizedBox(width: 8),
+              Container(
+                width: 22,
+                height: 22,
+                decoration: BoxDecoration(
+                  shape: BoxShape.circle,
+                  border: Border.all(
+                    color: selected
+                        ? const Color(0xFF8A5A32)
+                        : const Color(0xFFC4B29A),
+                    width: 1.6,
+                  ),
+                ),
+                child: selected
+                    ? Center(
+                        child: Container(
+                          width: 12,
+                          height: 12,
+                          decoration: const BoxDecoration(
+                            shape: BoxShape.circle,
+                            color: Color(0xFF8A5A32),
+                          ),
+                        ),
+                      )
+                    : null,
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
 }
 
 /// Question page variant that allows multiple selections

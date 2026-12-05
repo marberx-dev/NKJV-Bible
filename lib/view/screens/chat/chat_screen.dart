@@ -1782,8 +1782,16 @@ class _ChatScreenState extends State<ChatScreen> with WidgetsBindingObserver {
     final chatCost = await WalletService.getChatCost();
     final success = await WalletService.deductCredits(chatCost);
     if (success) {
-      // Show credit debit message only the first time
+      final balance = await WalletService.getCredits();
       final prefs = await SharedPreferences.getInstance();
+      final planId = (prefs.getString('last_iap_product_id') ?? '').trim();
+      unawaited(MixpanelAnalyticsService.trackAiCreditsSpent(
+        featureName: 'ai_chat',
+        creditsSpent: chatCost,
+        creditsBalanceAfter: balance,
+        planId: planId,
+      ));
+      // Show credit debit message only the first time
       final creditDebitShown =
           prefs.getBool('chat_credit_debit_shown') ?? false;
       if (!creditDebitShown) {

@@ -3,6 +3,8 @@ import 'dart:convert';
 import 'dart:io';
 import 'package:biblebookapp/controller/api_service.dart';
 import 'package:biblebookapp/controller/dashboard_controller.dart';
+import 'package:biblebookapp/services/analytics/mixpanel_analytics_service.dart';
+import 'package:biblebookapp/services/analytics/mixpanel_event_names.dart';
 import 'package:biblebookapp/services/wallet_service.dart';
 import 'package:biblebookapp/view/constants/colors.dart';
 import 'package:biblebookapp/view/constants/constant.dart';
@@ -383,11 +385,31 @@ class _WalletScreenState extends State<WalletScreen>
         return;
       }
 
-      await WalletService.addCredits(credits);
+      final newBalance = await WalletService.addCredits(credits);
+      ProductDetails? bought;
+      for (final p in _products) {
+        if (p.id == purchaseDetails.productID) {
+          bought = p;
+          break;
+        }
+      }
+      unawaited(MixpanelAnalyticsService.trackCreditsTopupPurchased(
+        packId: purchaseDetails.productID,
+        creditsAdded: credits,
+        price: bought?.rawPrice ?? 0,
+        currency: (bought?.currencyCode.isNotEmpty ?? false)
+            ? bought!.currencyCode
+            : 'USD',
+      ));
+      unawaited(MixpanelAnalyticsService.trackAiCreditsGranted(
+        creditsAdded: credits,
+        reason: MixpanelEnums.creditsTopup,
+        planId: purchaseDetails.productID,
+        creditsBalanceAfter: newBalance,
+      ));
 
       // Update cached instance immediately for instant display
       if (_cachedPrefs != null) {
-        final newBalance = await WalletService.getCredits();
         await _cachedPrefs!.setInt('user_wallet_credits', newBalance);
       }
 

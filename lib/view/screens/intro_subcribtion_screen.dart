@@ -11,6 +11,7 @@ import 'package:biblebookapp/view/constants/constant.dart';
 import 'package:biblebookapp/view/constants/images.dart';
 import 'package:biblebookapp/services/analytics/analytics_service.dart';
 import 'package:biblebookapp/services/analytics/mixpanel_analytics_service.dart';
+import 'package:biblebookapp/services/analytics/mixpanel_event_names.dart';
 import 'package:biblebookapp/services/paywall_preload_service.dart';
 import 'package:biblebookapp/services/wallet_service.dart';
 import 'package:biblebookapp/view/screens/dashboard/constants.dart';
@@ -28,6 +29,7 @@ import 'package:flutter_easyloading/flutter_easyloading.dart';
 import 'package:get/get.dart';
 import 'package:in_app_purchase/in_app_purchase.dart';
 import 'package:in_app_purchase_storekit/in_app_purchase_storekit.dart';
+import 'package:in_app_purchase_storekit/store_kit_2_wrappers.dart';
 import 'package:provider/provider.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
@@ -62,6 +64,18 @@ class SubscriptionScreen extends StatefulWidget {
   /// Null keeps all existing auto-start / plan-slot purchase paths unchanged.
   final String? autoStartProductId;
 
+  /// One-time plan layout (6 Months, 1 Year, Lifetime).
+  /// Used on onboarding and on the matching in-app paywall.
+  /// Does not show the exit offer by itself.
+  final bool showOnboardingLifetimeExit;
+
+  /// Onboarding only. First close shows the Lifetime exit once.
+  /// In-app paywall leaves this false.
+  final bool showExitOnClose;
+
+  /// `study` or `all` — exit subtitle only.
+  final String? onboardingIntent;
+
   const SubscriptionScreen({
     super.key,
     required this.sixMonthPlan,
@@ -74,6 +88,9 @@ class SubscriptionScreen extends StatefulWidget {
     this.autoStartRestore = false,
     this.invisiblePurchaseHost = false,
     this.autoStartProductId,
+    this.showOnboardingLifetimeExit = false,
+    this.showExitOnClose = false,
+    this.onboardingIntent,
   });
 
   /// iOS-style slide used for paywall push/pop so back matches forward.
@@ -185,6 +202,8 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
   ProductDetails? _exitOfferProduct; // Store exit offer product for purchase
   bool _isExitOfferShowing =
       false; // Track if exit offer is currently being shown
+  bool _lifetimeExitVisible = false;
+  bool _lifetimeExitShown = false;
   bool _shouldShowRestoreDialog =
       false; // Track if restore dialog should be shown
   String? _pendingRestoreProductId; // Store product ID for pending restore
@@ -193,6 +212,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
   String? _pendingBuyProductId;
   bool _buyDaysApplied = false;
   bool _buySheetStarted = false;
+  bool _purchaseSuccessTracked = false;
   Timer? _loadingTimeoutTimer; // Timer for 6-second loading timeout
   bool _autoPurchaseTriggered = false;
   bool _autoRestoreTriggered = false;
@@ -841,6 +861,54 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
     return selectedindex.clamp(0, _products.length - 1);
   }
 
+  void _keepOnboardingOneTimePlans() {
+    // Options 3 and 4 only. Show the one-time cards: 6 Months, 1 Year, Lifetime.
+    // Leave the auto-renew paywall's 1 Month and 1 Year products off this screen.
+    if (!widget.showOnboardingLifetimeExit) return;
+
+    bool classicSix(ProductDetails product) {
+      final id = product.id;
+      if (BibleInfo.isArOneMonthProductId(id) ||
+          BibleInfo.isArSixMonthProductId(id)) {
+        return false;
+      }
+      return id == widget.sixMonthPlan ||
+          id == _resolvedSixMonthPlanId ||
+          _isSixMonthProductId(id);
+    }
+
+    bool classicYear(ProductDetails product) {
+      final id = product.id;
+      if (BibleInfo.isArOneYearProductId(id) ||
+          BibleInfo.isExitOfferYearlyProductId(id)) {
+        return false;
+      }
+      return id == widget.oneYearPlan ||
+          id == _resolvedOneYearPlanId ||
+          (_isOneYearProductId(id) && !id.toLowerCase().contains('auto'));
+    }
+
+    bool classicLife(ProductDetails product) {
+      if (product.id.toLowerCase().contains('exit')) return false;
+      return _isLifetimeProductId(product.id);
+    }
+
+    ProductDetails? firstWhere(bool Function(ProductDetails) test) {
+      for (final product in _products) {
+        if (test(product)) return product;
+      }
+      return null;
+    }
+
+    final fallbacks = _buildAllFallbackProducts();
+    final six = firstWhere(classicSix) ?? fallbacks[0];
+    final year = firstWhere(classicYear) ?? fallbacks[1];
+    final life = firstWhere(classicLife) ?? fallbacks[2];
+    _products = [six, year, life];
+    final preferred = widget.initialSelectedPlanIndex;
+    selectedindex = (preferred ?? 1).clamp(0, 2);
+  }
+
   void _applyInitialPlanSelectionIfAny() {
     final idx = widget.initialSelectedPlanIndex;
     if (_products.isEmpty) return;
@@ -949,7 +1017,108 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
     final isMilestoneHost = widget.checkad.startsWith('milestone_');
     final amount =
         (widget.invisiblePurchaseHost && isMilestoneHost) ? 1000 : 5000;
-    await WalletService.addCredits(amount);
+    final balance = await WalletService.addCredits(amount);
+    unawaited(MixpanelAnalyticsService.trackAiCreditsGranted(
+      creditsAdded: amount,
+      reason: MixpanelEnums.creditsPurchase,
+      planId: _pendingBuyProductId ?? widget.lifeTimePlan,
+      creditsBalanceAfter: balance,
+    ));
+  }
+
+  String get _mpTrigger => MixpanelAnalyticsService.triggerFromCheckad(
+        widget.fromHomeExitOffer ? 'exit_offer' : widget.checkad,
+      );
+
+  String get _mpPaywallType {
+    final intent = widget.onboardingIntent;
+    if (intent == MixpanelEnums.intentChat ||
+        intent == MixpanelEnums.intentPray) {
+      return MixpanelEnums.autorenew;
+    }
+    if (intent == MixpanelEnums.intentStudy ||
+        intent == MixpanelEnums.intentAll) {
+      return MixpanelEnums.onetime;
+    }
+    return BibleInfo.isAutoRenewablePaywallMode
+        ? MixpanelEnums.autorenew
+        : MixpanelEnums.onetime;
+  }
+
+  String get _mpPaywallId {
+    if (widget.fromHomeExitOffer) return 'exit_offer';
+    final autoId = widget.autoStartProductId ?? '';
+    if (widget.invisiblePurchaseHost &&
+        BibleInfo.isExitOfferYearlyProductId(autoId)) {
+      return 'exit_offer_host';
+    }
+    if (widget.invisiblePurchaseHost) return 'purchase_host';
+    return _mpPaywallType == MixpanelEnums.autorenew
+        ? 'autorenew_paywall'
+        : 'onetime_paywall';
+  }
+
+  ProductDetails? _mpProductById(String productId) {
+    for (final p in _products) {
+      if (p.id == productId) return p;
+    }
+    final exit = _exitOfferProduct;
+    if (exit != null && exit.id == productId) return exit;
+    return null;
+  }
+
+  ({num price, String currency, bool isTrial}) _mpPriceMeta(String productId) {
+    final p = _mpProductById(productId);
+    if (p == null) return (price: 0, currency: 'USD', isTrial: false);
+    var isTrial = false;
+    if (p is AppStoreProductDetails) {
+      isTrial = p.skProduct.introductoryPrice != null;
+    } else if (p is AppStoreProduct2Details) {
+      final offers =
+          p.sk2Product.subscription?.promotionalOffers ?? const [];
+      isTrial = offers.any(
+        (o) => o.type == SK2SubscriptionOfferType.introductory,
+      );
+    }
+    return (
+      price: p.rawPrice,
+      currency: p.currencyCode.isNotEmpty ? p.currencyCode : 'USD',
+      isTrial: isTrial,
+    );
+  }
+
+  Future<void> _trackMixpanelPurchaseSuccess({
+    required String productId,
+    required bool isRestored,
+    String offerId = '',
+  }) async {
+    if (_purchaseSuccessTracked) return;
+    _purchaseSuccessTracked = true;
+    final meta = _mpPriceMeta(productId);
+    final isExit = BibleInfo.isExitOfferYearlyProductId(productId);
+    unawaited(MixpanelAnalyticsService.trackPurchaseSuccess(
+      planId: productId,
+      price: meta.price,
+      currency: meta.currency,
+      isTrial: meta.isTrial && !isRestored,
+      isRestored: isRestored,
+      paywallId: _mpPaywallId,
+      paywallType: _mpPaywallType,
+      trigger: isExit ? MixpanelEnums.triggerExitOffer : _mpTrigger,
+      offerId: offerId.isNotEmpty
+          ? offerId
+          : (isExit ? 'exit_yearly' : ''),
+    ));
+    if (meta.isTrial && !isRestored) {
+      unawaited(MixpanelAnalyticsService.trackTrialStarted(
+        planId: productId,
+        trialDurationDays: 3,
+        priceAfterTrial: meta.price,
+        currency: meta.currency,
+        paywallId: _mpPaywallId,
+        trigger: _mpTrigger,
+      ));
+    }
   }
 
   Future<bool> _tryMarkLifetimeWalletBonusGrantedOnce() async {
@@ -997,8 +1166,10 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
     required String productId,
   }) async {
     _loadingTimeoutTimer?.cancel();
+    // Keep Processing visible from Apple success through Home handoff.
+    // Do not leave Exit blank between the receipt and the reading screen.
     try {
-      await EasyLoading.dismiss();
+      EasyLoading.show(status: 'Processing......');
     } catch (_) {}
     // Local grant only — do not await StoreKit finish / receipt (blocks Processing).
     await SharPreferences.setBoolean('downloadreward', true);
@@ -1033,14 +1204,24 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
     try {
       await SharPreferences.setBoolean('ms_exit_offer_buy_success_v1', true);
     } catch (_) {}
+    final exitMeta = _mpPriceMeta(productId);
     unawaited(MixpanelAnalyticsService.trackExitOfferConverted(
+      offerId: 'exit_yearly',
       planId: productId,
+      price: exitMeta.price,
+      currency: exitMeta.currency,
+      trigger: MixpanelEnums.triggerExitOffer,
+      paywallType: _mpPaywallType,
     ));
-    unawaited(MixpanelAnalyticsService.trackPurchaseSuccess(
-      planId: productId,
-      trigger: widget.checkad.isNotEmpty ? widget.checkad : 'exit_offer',
-    ));
-    await _releasePurchaseUiLock();
+    await _trackMixpanelPurchaseSuccess(
+      productId: productId,
+      isRestored: false,
+      offerId: 'exit_yearly',
+    );
+    // Keep Processing up. MultiSelect dismisses it when Home opens.
+    try {
+      await SharPreferences.setBoolean('startpurches', false);
+    } catch (_) {}
     // Pop only — MultiSelect `_onInvisibleHostFinished` does one Get.offAll Home.
     // Navigating Home here as well raced that handoff → blank screen / crash.
     _popInvisiblePurchaseHost(true);
@@ -1065,6 +1246,16 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
   }) async {
     // Do not require [mounted] before Home — host can be disposed after toast
     // while buy still succeeded; Get.offAll must still run for You're in.
+    final boughtId = _pendingBuyProductId ??
+        (_products.isNotEmpty
+            ? _products[selectedindex.clamp(0, _products.length - 1)].id
+            : '');
+    if (boughtId.isNotEmpty) {
+      await _trackMixpanelPurchaseSuccess(
+        productId: boughtId,
+        isRestored: false,
+      );
+    }
     await _releasePurchaseUiLock();
     if (Get.isRegistered<DashBoardController>()) {
       await Get.find<DashBoardController>().refreshPremiumStatusFromPrefs();
@@ -1085,16 +1276,26 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
         final prefs = await SharedPreferences.getInstance();
         await prefs.setString('premiumalrt', '1');
       } catch (_) {}
-      Get.offAll(
-        () => HomeScreen(
-          From: "premium",
-          selectedVerseNumForRead: "",
-          selectedBookForRead: "",
-          selectedChapterForRead: "",
-          selectedBookNameForRead: "",
-          selectedVerseForRead: "",
-        ),
-      );
+      // Signal MultiSelect if Get.offAll races / host dispose returns null.
+      try {
+        await SharPreferences.setBoolean('ms_main_paywall_buy_success_v1', true);
+      } catch (_) {}
+      try {
+        Get.offAll(
+          () => HomeScreen(
+            From: "premium",
+            selectedVerseNumForRead: "",
+            selectedBookForRead: "",
+            selectedChapterForRead: "",
+            selectedBookNameForRead: "",
+            selectedVerseForRead: "",
+          ),
+        );
+      } catch (e) {
+        debugPrint('Get.offAll after purchase failed: $e');
+      }
+      // Backup: close host with success so MultiSelect can hand off to Home.
+      _popInvisiblePurchaseHost(true);
       return;
     }
     if (!mounted) return;
@@ -1463,12 +1664,12 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
         _loadingTimeoutTimer?.cancel(); // Cancel any existing timer
         _loadingTimeoutTimer = Timer(const Duration(seconds: 6), () {
           if (!mounted || _buyDaysApplied) return;
-          // Exit Claim: do not pop the host (late StoreKit success still needs it).
-          // Only drop Processing / re-enable CTA — cancel often sends no event.
-          final exitPending = BibleInfo.isExitOfferYearlyProductId(
-              _pendingBuyProductId ?? widget.autoStartProductId ?? '');
-          if (widget.invisiblePurchaseHost && exitPending) {
-            EasyLoading.dismiss();
+          // Invisible host (main + exit): do not pop / clear `_buySheetStarted`.
+          // Keep Processing so Exit/Main never sit idle under Apple sheet.
+          if (widget.invisiblePurchaseHost) {
+            try {
+              EasyLoading.show(status: 'Processing......');
+            } catch (_) {}
             if (mounted) {
               setState(() {
                 userTap = false;
@@ -1508,6 +1709,23 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
 
         final PurchaseParam purchaseParam = PurchaseParam(productDetails: prod);
         _buySheetStarted = true;
+        final buyMeta = _mpPriceMeta(prod.id);
+        unawaited(MixpanelAnalyticsService.trackPaywallPlanSelected(
+          paywallId: _mpPaywallId,
+          paywallType: _mpPaywallType,
+          planId: prod.id,
+          isTrial: buyMeta.isTrial,
+          trigger: _mpTrigger,
+        ));
+        unawaited(MixpanelAnalyticsService.trackCheckoutStarted(
+          paywallId: _mpPaywallId,
+          paywallType: _mpPaywallType,
+          planId: prod.id,
+          isTrial: buyMeta.isTrial,
+          price: buyMeta.price,
+          currency: buyMeta.currency,
+          trigger: _mpTrigger,
+        ));
         _inAppPurchase.buyNonConsumable(purchaseParam: purchaseParam);
         // setState(() {
         //   userTap = false;
@@ -1886,6 +2104,14 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
 
   /// Navigate away from paywall screen
   Future<void> _navigateAwayFromPaywall() async {
+    if (!widget.invisiblePurchaseHost) {
+      unawaited(MixpanelAnalyticsService.trackPaywallDismissed(
+        paywallId: _mpPaywallId,
+        paywallType: _mpPaywallType,
+        trigger: _mpTrigger,
+        dismissMethod: MixpanelEnums.dismissCloseButton,
+      ));
+    }
     if (!mounted) return;
     if (_myProvider != null) {
       _myProvider?.enableAd();
@@ -1904,6 +2130,291 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
 
     // Onboarding paywall replaced the stack — continue to streak/home.
     await StreakFlowNavigation.navigateToStreakFlowOrHome(context);
+  }
+
+  /// Close / Continue Limited.
+  /// Lifetime exit is onboarding only, and only the first time.
+  Future<void> _onVisiblePaywallDismiss() async {
+    if (widget.showExitOnClose && !_lifetimeExitShown) {
+      final alreadyShown = await SharPreferences.getBoolean(
+              'onetime_onboarding_exit_shown') ??
+          false;
+      if (!alreadyShown) {
+        await SharPreferences.setBoolean('onetime_onboarding_exit_shown', true);
+        if (!mounted) return;
+        setState(() {
+          _lifetimeExitShown = true;
+          _lifetimeExitVisible = true;
+        });
+        unawaited(MixpanelAnalyticsService.trackExitOfferShown(
+          type: 'lifetime',
+          paywallType: _mpPaywallType,
+          intentAnswer: widget.onboardingIntent ?? '',
+        ));
+        return;
+      }
+    }
+    await _navigateAwayFromPaywall();
+  }
+
+  ProductDetails? _onboardingLifetimeProduct() {
+    for (final product in _products) {
+      if (product.id == widget.lifeTimePlan ||
+          _isLifetimeProductId(product.id)) {
+        return product;
+      }
+    }
+    return null;
+  }
+
+  Future<void> _claimOnboardingLifetimeExit() async {
+    final product = _onboardingLifetimeProduct();
+    if (product == null) return;
+    await _buyProduct(product);
+  }
+
+  String get _lifetimeExitSubtitle {
+    if (widget.onboardingIntent == 'study') {
+      return 'Keep studying, keep understanding.';
+    }
+    return 'Keep growing in the Word.';
+  }
+
+  Widget _paywallCornerClose(VoidCallback onTap) {
+    return GestureDetector(
+      behavior: HitTestBehavior.opaque,
+      onTap: onTap,
+      child: Padding(
+        padding: const EdgeInsets.all(8),
+        child: Container(
+          width: 28,
+          height: 28,
+          alignment: Alignment.center,
+          decoration: BoxDecoration(
+            shape: BoxShape.circle,
+            color: Colors.white.withValues(alpha: 0.78),
+            border: Border.all(
+              color: const Color(0xFF6B5A44).withValues(alpha: 0.35),
+            ),
+          ),
+          child: const Icon(
+            Icons.close,
+            size: 16,
+            color: Color(0xB33A2B18),
+          ),
+        ),
+      ),
+    );
+  }
+
+  Widget _buildOnboardingLifetimeExit() {
+    final product = _onboardingLifetimeProduct();
+    final price =
+        (product != null && product.price.isNotEmpty) ? product.price : '—';
+    final chips = const [
+      'Understand verses',
+      'Connection Paths',
+      'Ad-free',
+    ];
+
+    return Positioned.fill(
+      child: Material(
+        color: const Color(0xFFF6EFE4),
+        child: Stack(
+          fit: StackFit.expand,
+          children: [
+            SafeArea(
+              child: Column(
+                children: [
+                  const SizedBox(height: 40),
+                  Expanded(
+                child: SingleChildScrollView(
+                  padding: const EdgeInsets.fromLTRB(24, 0, 24, 12),
+                  child: Column(
+                    children: [
+                      const Text(
+                        '✦ One-time offer',
+                        style: TextStyle(
+                          fontSize: 13,
+                          fontWeight: FontWeight.w700,
+                          letterSpacing: 0.4,
+                          color: Color(0xFF9A7340),
+                        ),
+                      ),
+                      const SizedBox(height: 10),
+                      const Text(
+                        'Wait, before\nyou go',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontFamily: 'Georgia',
+                          fontSize: 32,
+                          height: 1.1,
+                          fontWeight: FontWeight.w700,
+                          color: Color(0xFF2B2118),
+                        ),
+                      ),
+                      const SizedBox(height: 8),
+                      Text(
+                        _lifetimeExitSubtitle,
+                        textAlign: TextAlign.center,
+                        style: const TextStyle(
+                          fontSize: 15,
+                          color: Color(0xFF6B5A44),
+                        ),
+                      ),
+                      const SizedBox(height: 18),
+                      Container(
+                        width: double.infinity,
+                        padding: const EdgeInsets.fromLTRB(18, 20, 18, 16),
+                        decoration: BoxDecoration(
+                          color: const Color(0xFFFFFBF4),
+                          borderRadius: BorderRadius.circular(18),
+                          border: Border.all(
+                            color: const Color(0xFFC4A46A),
+                            width: 1.4,
+                          ),
+                        ),
+                        child: Column(
+                          children: [
+                            const Text(
+                              'SPECIAL FAITH OFFER',
+                              style: TextStyle(
+                                fontSize: 11,
+                                fontWeight: FontWeight.w800,
+                                letterSpacing: 0.8,
+                                color: Color(0xFF9A7340),
+                              ),
+                            ),
+                            const SizedBox(height: 8),
+                            const Text(
+                              'Lifetime Access',
+                              style: TextStyle(
+                                fontFamily: 'Georgia',
+                                fontSize: 22,
+                                fontWeight: FontWeight.w700,
+                                color: Color(0xFF2B2118),
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            Text.rich(
+                              TextSpan(
+                                children: [
+                                  TextSpan(
+                                    text: price,
+                                    style: const TextStyle(
+                                      fontFamily: 'Georgia',
+                                      fontSize: 28,
+                                      fontWeight: FontWeight.w700,
+                                      color: Color(0xFF9A5323),
+                                    ),
+                                  ),
+                                  const TextSpan(
+                                    text: '  one time',
+                                    style: TextStyle(
+                                      fontSize: 14,
+                                      fontWeight: FontWeight.w600,
+                                      color: Color(0xFF6B5A44),
+                                    ),
+                                  ),
+                                ],
+                              ),
+                            ),
+                            const SizedBox(height: 6),
+                            const Text(
+                              'Includes 5,000 AI credits',
+                              style: TextStyle(
+                                fontSize: 14,
+                                fontWeight: FontWeight.w600,
+                                color: Color(0xFF5A4A3A),
+                              ),
+                            ),
+                            const SizedBox(height: 12),
+                            Wrap(
+                              alignment: WrapAlignment.center,
+                              spacing: 8,
+                              runSpacing: 6,
+                              children: [
+                                for (final chip in chips)
+                                  Text(
+                                    '✓ $chip',
+                                    style: const TextStyle(
+                                      fontSize: 13,
+                                      fontWeight: FontWeight.w600,
+                                      color: Color(0xFF3E6B3A),
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          ],
+                        ),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+              Padding(
+                padding: const EdgeInsets.fromLTRB(24, 0, 24, 16),
+                child: Column(
+                  children: [
+                    SizedBox(
+                      width: double.infinity,
+                      height: 52,
+                      child: ElevatedButton(
+                        onPressed: product == null
+                            ? null
+                            : _claimOnboardingLifetimeExit,
+                        style: ElevatedButton.styleFrom(
+                          backgroundColor: const Color(0xFFC07A3C),
+                          disabledBackgroundColor: const Color(0xFFD7C4AE),
+                          shape: RoundedRectangleBorder(
+                            borderRadius: BorderRadius.circular(14),
+                          ),
+                        ),
+                        child: const Text(
+                          'Claim This Offer ›',
+                          style: TextStyle(
+                            fontSize: 17,
+                            fontWeight: FontWeight.w700,
+                            color: Colors.white,
+                          ),
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 8),
+                    const Text(
+                      'One payment · No subscription · Yours forever',
+                      textAlign: TextAlign.center,
+                      style: TextStyle(
+                        fontSize: 12,
+                        color: Color(0xFF8A7460),
+                      ),
+                    ),
+                    TextButton(
+                      onPressed: _navigateAwayFromPaywall,
+                      child: const Text(
+                        'No thanks, continue with limited access',
+                        style: TextStyle(
+                          fontSize: 13,
+                          decoration: TextDecoration.underline,
+                          color: Color(0xFF6B5A44),
+                        ),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ),
+            Positioned(
+              top: MediaQuery.paddingOf(context).top + 6,
+              right: 8,
+              child: _paywallCornerClose(_navigateAwayFromPaywall),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 
   Future<void> _openLegalUrl(String url) async {
@@ -2097,6 +2608,11 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
 
     // Mark that exit offer is showing immediately to prevent duplicate calls
     _isExitOfferShowing = true;
+    unawaited(MixpanelAnalyticsService.trackExitOfferShown(
+      type: 'gift',
+      paywallType: _mpPaywallType,
+      intentAnswer: widget.onboardingIntent ?? '',
+    ));
 
     final screenWidth = MediaQuery.of(context).size.width;
 
@@ -2600,6 +3116,27 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
         if (purchaseDetails.status == PurchaseStatus.error) {
           debugPrint('Error: ${purchaseDetails.error}');
           DebugConsole.log(" purchases error - $purchaseDetails");
+          final errCode =
+              purchaseDetails.error?.code.toLowerCase() ?? '';
+          final errMsg =
+              (purchaseDetails.error?.message ?? '').toLowerCase();
+          String reason = MixpanelEnums.failUnknown;
+          if (errCode.contains('cancel') || errMsg.contains('cancel')) {
+            reason = MixpanelEnums.failUserCancelled;
+          } else if (errMsg.contains('network') ||
+              errCode.contains('network')) {
+            reason = MixpanelEnums.failNetwork;
+          } else if (errMsg.contains('declin') ||
+              errMsg.contains('payment')) {
+            reason = MixpanelEnums.failPaymentDeclined;
+          }
+          unawaited(MixpanelAnalyticsService.trackPurchaseFailed(
+            planId: purchaseDetails.productID,
+            paywallId: _mpPaywallId,
+            trigger: _mpTrigger,
+            isTrial: _mpPriceMeta(purchaseDetails.productID).isTrial,
+            failureReason: reason,
+          ));
           // Reset userTap on error
           if (mounted) {
             EasyLoading.dismiss();
@@ -2624,13 +3161,14 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
           final treatAsBuy = isBuyIntent && _pendingBuyProductId != null;
           // Leftover restored before the Buy sheet must not grant / navigate Home
           // (Exit Claim was showing Premium Unlocked under Apple's sheet).
-          // Exit invisible host: still apply if pending matches even when the
-          // 6s/resume abandon cleared `_buySheetStarted` before StoreKit replied.
-          final exitPendingBuy = widget.invisiblePurchaseHost &&
-              BibleInfo.isExitOfferYearlyProductId(_pendingBuyProductId ?? '') &&
+          // Invisible host (main + exit): still apply if pending matches even
+          // when resume/abandon cleared `_buySheetStarted` before StoreKit replied.
+          final pendingInvisibleBuy = widget.invisiblePurchaseHost &&
+              _pendingBuyProductId != null &&
               matchesBuy;
-          final canApplyBuy =
-              treatAsBuy && matchesBuy && (_buySheetStarted || exitPendingBuy);
+          final canApplyBuy = treatAsBuy &&
+              matchesBuy &&
+              (_buySheetStarted || pendingInvisibleBuy);
           if (canApplyBuy &&
               Platform.isIOS &&
               (purchaseDetails.status == PurchaseStatus.purchased ||
@@ -2956,7 +3494,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
               }
             } else if (treatAsBuy) {
               // Exit Claim: restored after host abandon — apply, don't skip.
-              if (exitPendingBuy &&
+              if (pendingInvisibleBuy &&
                   !_buyDaysApplied &&
                   BibleInfo.isExitOfferYearlyProductId(
                       purchaseDetails.productID)) {
@@ -2993,6 +3531,19 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
           }
         } else if (purchaseDetails.status == PurchaseStatus.canceled) {
           EasyLoading.dismiss();
+          unawaited(MixpanelAnalyticsService.trackPurchaseFailed(
+            planId: purchaseDetails.productID.isNotEmpty
+                ? purchaseDetails.productID
+                : (_pendingBuyProductId ?? ''),
+            paywallId: _mpPaywallId,
+            trigger: _mpTrigger,
+            isTrial: _mpPriceMeta(
+              purchaseDetails.productID.isNotEmpty
+                  ? purchaseDetails.productID
+                  : (_pendingBuyProductId ?? ''),
+            ).isTrial,
+            failureReason: MixpanelEnums.failUserCancelled,
+          ));
           if (widget.invisiblePurchaseHost) {
             if (mounted) {
               setState(() {
@@ -3119,6 +3670,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
     if (mounted) {
       setState(() {
         _applyInitialPlanSelectionIfAny();
+        _keepOnboardingOneTimePlans();
       });
     }
 
@@ -3470,6 +4022,15 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
 
       // Mark that paywall is being shown for the first time tracking
       _markPaywallShown();
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        unawaited(MixpanelAnalyticsService.trackPaywallShown(
+          trigger: _mpTrigger,
+          paywallId: _mpPaywallId,
+          paywallType: _mpPaywallType,
+          planIdsShown: _products.map((p) => p.id).toList(),
+          hasTrialOffer: _mpPaywallType == MixpanelEnums.autorenew,
+        ));
+      });
     }
 
     if (widget.autoStartSelectedPlanPurchase) {
@@ -3583,18 +4144,25 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
   /// UI only: Apple payment sheet cancel often sends no purchase stream event.
   Future<void> _dismissProcessingIfBuyAbandoned() async {
     if (!_buySheetStarted || _buyDaysApplied) return;
-    // Exit Claim: presenting Apple Sign In / sheet triggers resume — do not
-    // pop the host or clear `_buySheetStarted` (that blocked Home). Only drop
-    // Processing so Exit is not frozen under EasyLoading after cancel.
-    final exitPending = BibleInfo.isExitOfferYearlyProductId(
-        _pendingBuyProductId ?? widget.autoStartProductId ?? '');
-    if (widget.invisiblePurchaseHost && exitPending) {
-      EasyLoading.dismiss();
+    // Invisible host (main + exit): Apple sheet resume must not clear the buy.
+    // Clearing `_buySheetStarted` / popping here caused Purchase Successful with
+    // no Home handoff, then Close still showed Upgrade until a second buy.
+    if (widget.invisiblePurchaseHost) {
+      // Keep Processing so Exit/Main never sit idle/tappable under Apple sheet.
+      try {
+        EasyLoading.show(status: 'Processing......');
+      } catch (_) {}
       if (mounted) {
         setState(() {
           userTap = false;
         });
       }
+      // True cancel-without-event: wait long enough for StoreKit, then release.
+      _loadingTimeoutTimer?.cancel();
+      _loadingTimeoutTimer = Timer(const Duration(seconds: 45), () {
+        if (!mounted || _buyDaysApplied) return;
+        _clearAbandonedBuyUi(forceReleaseHost: true);
+      });
       return;
     }
     await Future.delayed(const Duration(milliseconds: 500));
@@ -3603,8 +4171,22 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
   }
 
   /// UI only: drop Processing and the invisible buy host after cancel.
-  void _clearAbandonedBuyUi() {
+  void _clearAbandonedBuyUi({bool forceReleaseHost = false}) {
     if (!mounted || _buyDaysApplied) return;
+    // Soft clear: keep pending buy so late StoreKit can still apply + Home.
+    if (widget.invisiblePurchaseHost &&
+        _pendingBuyProductId != null &&
+        !forceReleaseHost) {
+      try {
+        EasyLoading.show(status: 'Processing......');
+      } catch (_) {}
+      if (mounted) {
+        setState(() {
+          userTap = false;
+        });
+      }
+      return;
+    }
     _buySheetStarted = false;
     _loadingTimeoutTimer?.cancel();
     EasyLoading.dismiss();
@@ -3620,7 +4202,11 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
   void dispose() {
     debugPrint("iap ad - dispose");
     WidgetsBinding.instance.removeObserver(this);
-    EasyLoading.dismiss();
+    // Do not dismiss Processing after a successful grant — MultiSelect/Home
+    // still needs it until reading screen opens (Exit idle gap).
+    if (!_buyDaysApplied) {
+      EasyLoading.dismiss();
+    }
     _subscription?.cancel();
     _loadingTimeoutTimer?.cancel(); // Cancel loading timeout timer
     // Reset exit offer flag on dispose
@@ -3857,13 +4443,15 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
 
         // Exit offer commented out
         // await _checkAndShowExitOfferBeforeClose(controller);
-        _navigateAwayFromPaywall();
+        _onVisiblePaywallDismiss();
       },
       child: Scaffold(
         backgroundColor: _paywallCream,
         body: Stack(
+          fit: StackFit.expand,
           children: [
-            SingleChildScrollView(
+            Positioned.fill(
+              child: SingleChildScrollView(
               padding: EdgeInsets.only(
                 bottom: MediaQuery.paddingOf(context).bottom + 24,
               ),
@@ -3911,7 +4499,12 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
                     ),
                   ),
                   if (!isPurchaseLoading && _products.isNotEmpty) ...[
-                  const SizedBox(height: 20),
+                  if (widget.showOnboardingLifetimeExit) ...[
+                    const SizedBox(height: 14),
+                    _buildOneTimeCreditLine(),
+                    const SizedBox(height: 14),
+                  ] else
+                    const SizedBox(height: 20),
                   Padding(
                     padding: const EdgeInsets.symmetric(horizontal: 20),
                     child: SizedBox(
@@ -3929,7 +4522,9 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
                           shadowColor: Colors.transparent,
                           disabledBackgroundColor: Colors.grey.shade300,
                           shape: RoundedRectangleBorder(
-                            borderRadius: BorderRadius.circular(10),
+                            borderRadius: BorderRadius.circular(
+                              widget.showOnboardingLifetimeExit ? 28 : 10,
+                            ),
                           ),
                         ),
                         child: Ink(
@@ -3941,7 +4536,9 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
                                 Color(0xFF8B4E1F),
                               ],
                             ),
-                            borderRadius: BorderRadius.circular(10),
+                            borderRadius: BorderRadius.circular(
+                              widget.showOnboardingLifetimeExit ? 28 : 10,
+                            ),
                             boxShadow: [
                               BoxShadow(
                                 color: const Color(0xFFC45A1F)
@@ -3976,126 +4573,199 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
                     ),
                   ),
                   ],
-                  const SizedBox(height: 12),
-                  Padding(
-                    padding: const EdgeInsets.symmetric(horizontal: 24),
-                    child: Text.rich(
-                      textAlign: TextAlign.center,
-                      TextSpan(
+                  if (widget.showOnboardingLifetimeExit) ...[
+                    const SizedBox(height: 10),
+                    const Padding(
+                      padding: EdgeInsets.symmetric(horizontal: 24),
+                      child: Text(
+                        'One payment. No subscription. · Secure checkout',
+                        textAlign: TextAlign.center,
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: Color(0xFF8A7460),
+                          fontWeight: FontWeight.w500,
+                          height: 1.35,
+                        ),
+                      ),
+                    ),
+                    const SizedBox(height: 4),
+                    TextButton(
+                      onPressed: () async {
+                        _onVisiblePaywallDismiss();
+                      },
+                      child: const Text(
+                        'Continue with Limited Access',
+                        style: TextStyle(
+                          color: Color(0xFF5A4636),
+                          fontSize: 14,
+                          fontWeight: FontWeight.w700,
+                          decoration: TextDecoration.underline,
+                          decorationColor: Color(0xFF5A4636),
+                        ),
+                      ),
+                    ),
+                    Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: Wrap(
+                        alignment: WrapAlignment.center,
+                        crossAxisAlignment: WrapCrossAlignment.center,
                         children: [
-                          WidgetSpan(
-                            alignment: PlaceholderAlignment.middle,
-                            child: Padding(
-                              padding: const EdgeInsets.only(right: 5),
-                              child: Icon(
-                                Icons.favorite,
-                                size: 13,
-                                color: Colors.amber.shade700,
-                              ),
+                          TextButton(
+                            onPressed: () async {
+                              await SharPreferences.setBoolean(
+                                  'restorepurches', true);
+                              await _restorePurchases(controller);
+                            },
+                            style: TextButton.styleFrom(
+                              minimumSize: Size.zero,
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 4, vertical: 4),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            child: const Text(
+                              'Restore Purchases',
+                              style: TextStyle(
+                                  fontSize: 11, color: Color(0xFF757575)),
                             ),
                           ),
-                          TextSpan(
-                            text:
-                                'Join thousands of believers growing closer to God every day',
-                            style: TextStyle(
-                              fontSize: 12,
-                              color: Colors.brown.shade400,
-                              fontWeight: FontWeight.w500,
-                              height: 1.35,
+                          const Text('·',
+                              style: TextStyle(
+                                  fontSize: 11, color: Color(0xFF757575))),
+                          TextButton(
+                            onPressed: () => _openLegalUrl(
+                                'https://bibleoffice.com/terms_conditions.html'),
+                            style: TextButton.styleFrom(
+                              minimumSize: Size.zero,
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 4, vertical: 4),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            child: const Text(
+                              'Terms',
+                              style: TextStyle(
+                                  fontSize: 11, color: Color(0xFF757575)),
+                            ),
+                          ),
+                          const Text('·',
+                              style: TextStyle(
+                                  fontSize: 11, color: Color(0xFF757575))),
+                          TextButton(
+                            onPressed: () => _openLegalUrl(
+                                'https://bibleoffice.com/privacy_policy.html'),
+                            style: TextButton.styleFrom(
+                              minimumSize: Size.zero,
+                              padding: const EdgeInsets.symmetric(
+                                  horizontal: 4, vertical: 4),
+                              tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                            ),
+                            child: const Text(
+                              'Privacy',
+                              style: TextStyle(
+                                  fontSize: 11, color: Color(0xFF757575)),
                             ),
                           ),
                         ],
                       ),
                     ),
-                  ),
-                  const SizedBox(height: 18),
-                  _buildPaywallTrustRow(),
-                  const SizedBox(height: 8),
-                  TextButton(
-                    onPressed: () async {
-                      _navigateAwayFromPaywall();
-                    },
-                    child: const Text(
-                      'Continue with Limited Access',
-                      style: TextStyle(
-                        color: Color(0xFF757575),
-                        fontSize: 14,
-                        fontWeight: FontWeight.w500,
-                        decoration: TextDecoration.underline,
-                        decorationColor: Color(0xFF757575),
+                  ] else ...[
+                    const SizedBox(height: 12),
+                    Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 24),
+                      child: Text.rich(
+                        textAlign: TextAlign.center,
+                        TextSpan(
+                          children: [
+                            WidgetSpan(
+                              alignment: PlaceholderAlignment.middle,
+                              child: Padding(
+                                padding: const EdgeInsets.only(right: 5),
+                                child: Icon(
+                                  Icons.favorite,
+                                  size: 13,
+                                  color: Colors.amber.shade700,
+                                ),
+                              ),
+                            ),
+                            TextSpan(
+                              text:
+                                  'Join thousands of believers growing closer to God every day',
+                              style: TextStyle(
+                                fontSize: 12,
+                                color: Colors.brown.shade400,
+                                fontWeight: FontWeight.w500,
+                                height: 1.35,
+                              ),
+                            ),
+                          ],
+                        ),
                       ),
                     ),
-                  ),
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      TextButton(
-                        onPressed: () => _openLegalUrl(
-                            'https://bibleoffice.com/terms_conditions.html'),
-                        child: const Text(
-                          'Terms of Use',
-                          style:
-                              TextStyle(fontSize: 11, color: Color(0xFF757575)),
+                    const SizedBox(height: 18),
+                    _buildPaywallTrustRow(),
+                    const SizedBox(height: 8),
+                    TextButton(
+                      onPressed: () async {
+                        _onVisiblePaywallDismiss();
+                      },
+                      child: const Text(
+                        'Continue with Limited Access',
+                        style: TextStyle(
+                          color: Color(0xFF757575),
+                          fontSize: 14,
+                          fontWeight: FontWeight.w500,
+                          decoration: TextDecoration.underline,
+                          decorationColor: Color(0xFF757575),
                         ),
                       ),
-                      TextButton(
-                        onPressed: () async {
-                          await SharPreferences.setBoolean(
-                              'restorepurches', true);
-                          await _restorePurchases(controller);
-                        },
-                        child: const Text(
-                          'Restore',
-                          style:
-                              TextStyle(fontSize: 11, color: Color(0xFF757575)),
+                    ),
+                    Row(
+                      mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                      children: [
+                        TextButton(
+                          onPressed: () => _openLegalUrl(
+                              'https://bibleoffice.com/terms_conditions.html'),
+                          child: const Text(
+                            'Terms of Use',
+                            style: TextStyle(
+                                fontSize: 11, color: Color(0xFF757575)),
+                          ),
                         ),
-                      ),
-                      TextButton(
-                        onPressed: () => _openLegalUrl(
-                            'https://bibleoffice.com/privacy_policy.html'),
-                        child: const Text(
-                          'Privacy Policy',
-                          style:
-                              TextStyle(fontSize: 11, color: Color(0xFF757575)),
+                        TextButton(
+                          onPressed: () async {
+                            await SharPreferences.setBoolean(
+                                'restorepurches', true);
+                            await _restorePurchases(controller);
+                          },
+                          child: const Text(
+                            'Restore',
+                            style: TextStyle(
+                                fontSize: 11, color: Color(0xFF757575)),
+                          ),
                         ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 8),
+                        TextButton(
+                          onPressed: () => _openLegalUrl(
+                              'https://bibleoffice.com/privacy_policy.html'),
+                          child: const Text(
+                            'Privacy Policy',
+                            style: TextStyle(
+                                fontSize: 11, color: Color(0xFF757575)),
+                          ),
+                        ),
+                      ],
+                    ),
+                    const SizedBox(height: 8),
+                  ],
                 ],
               ),
             ),
-            Positioned(
-              top: 0,
-              right: 0,
-              child: SafeArea(
-                child: Padding(
-                  padding: const EdgeInsets.all(8),
-                  child: SizedBox(
-                    width: 28,
-                    height: 28,
-                    child: Material(
-                      color: Colors.white,
-                      shape: const CircleBorder(),
-                      elevation: 2,
-                      child: InkWell(
-                        customBorder: const CircleBorder(),
-                        onTap: () async {
-                          _navigateAwayFromPaywall();
-                        },
-                        child: const Center(
-                          child: Icon(
-                            Icons.close,
-                            size: 14,
-                            color: Color(0xFF5A5A5A),
-                          ),
-                        ),
-                      ),
-                    ),
-                  ),
-                ),
-              ),
             ),
+            if (!_lifetimeExitVisible)
+              Positioned(
+                top: MediaQuery.paddingOf(context).top + 6,
+                right: 8,
+                child: _paywallCornerClose(_onVisiblePaywallDismiss),
+              ),
+            if (_lifetimeExitVisible) _buildOnboardingLifetimeExit(),
           ],
         ),
       ),
@@ -4327,16 +4997,20 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
           ),
         ],
       ),
-      child: IntrinsicHeight(
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
+      child: widget.showOnboardingLifetimeExit
+          ? IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
             Expanded(
               child: _paywallValueColumn(
-                _paywallIconPray,
-                'Pray With Confidence',
-                'Support during difficult moments',
-                iconCircleColor: _paywallPrayIconCircle,
+                _paywallIconPeace,
+                'Find Peace\nEvery Day',
+                _lifetimePlanSelected
+                    ? 'Read ad-free,\nforever'
+                    : 'Ad-free reading,\nno interruptions',
+                iconCircleColor: _paywallPeaceIconCircle,
+                matchLines: true,
               ),
             ),
             VerticalDivider(
@@ -4347,9 +5021,10 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
             Expanded(
               child: _paywallValueColumn(
                 _paywallIconScripture,
-                'Understand Scripture Better',
-                'Make God\'s Word easier to apply',
+                'Understand\nScripture Better',
+                'Verse explanations\nand summaries',
                 iconCircleColor: _paywallScriptureIconCircle,
+                matchLines: true,
               ),
             ),
             VerticalDivider(
@@ -4359,15 +5034,57 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
             ),
             Expanded(
               child: _paywallValueColumn(
-                _paywallIconPeace,
-                'Find Peace Every Day',
-                'Find hope during challenging times',
-                iconCircleColor: _paywallPeaceIconCircle,
+                _paywallIconPray,
+                'Pray With\nConfidence',
+                'Personal prayers\nwith your credits',
+                iconCircleColor: _paywallPrayIconCircle,
+                matchLines: true,
               ),
             ),
-          ],
-        ),
-      ),
+                ],
+              ),
+            )
+          : IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(
+                    child: _paywallValueColumn(
+                      _paywallIconPray,
+                      'Pray With Confidence',
+                      'Support during difficult moments',
+                      iconCircleColor: _paywallPrayIconCircle,
+                    ),
+                  ),
+                  VerticalDivider(
+                    width: 1,
+                    thickness: 1,
+                    color: Colors.grey.shade300,
+                  ),
+                  Expanded(
+                    child: _paywallValueColumn(
+                      _paywallIconScripture,
+                      'Understand Scripture Better',
+                      'Make God\'s Word easier to apply',
+                      iconCircleColor: _paywallScriptureIconCircle,
+                    ),
+                  ),
+                  VerticalDivider(
+                    width: 1,
+                    thickness: 1,
+                    color: Colors.grey.shade300,
+                  ),
+                  Expanded(
+                    child: _paywallValueColumn(
+                      _paywallIconPeace,
+                      'Find Peace Every Day',
+                      'Find hope during challenging times',
+                      iconCircleColor: _paywallPeaceIconCircle,
+                    ),
+                  ),
+                ],
+              ),
+            ),
     );
   }
 
@@ -4414,7 +5131,19 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
     String title,
     String subtitle, {
     Color? iconCircleColor,
+    bool matchLines = false,
   }) {
+    final titleStyle = const TextStyle(
+      fontSize: 11,
+      fontWeight: FontWeight.w700,
+      color: _paywallInk,
+      height: 1.25,
+    );
+    final subtitleStyle = TextStyle(
+      fontSize: 9,
+      height: 1.3,
+      color: Colors.grey.shade600,
+    );
     return Padding(
       padding: const EdgeInsets.symmetric(horizontal: 2),
       child: Column(
@@ -4433,28 +5162,43 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
               ),
             ),
           const SizedBox(height: 8),
-          Text(
-            title,
-            textAlign: TextAlign.center,
-            maxLines: 2,
-            style: const TextStyle(
-              fontSize: 11,
-              fontWeight: FontWeight.w700,
-              color: _paywallInk,
-              height: 1.25,
+          if (matchLines)
+            SizedBox(
+              height: 30,
+              width: double.infinity,
+              child: Text(
+                title,
+                textAlign: TextAlign.center,
+                maxLines: 2,
+                style: titleStyle,
+              ),
+            )
+          else
+            Text(
+              title,
+              textAlign: TextAlign.center,
+              maxLines: 2,
+              style: titleStyle,
             ),
-          ),
-          const SizedBox(height: 8),
-          Text(
-            subtitle,
-            textAlign: TextAlign.center,
-            maxLines: 3,
-            style: TextStyle(
-              fontSize: 9,
-              height: 1.3,
-              color: Colors.grey.shade600,
+          SizedBox(height: matchLines ? 4 : 8),
+          if (matchLines)
+            SizedBox(
+              height: 26,
+              width: double.infinity,
+              child: Text(
+                subtitle,
+                textAlign: TextAlign.center,
+                maxLines: 2,
+                style: subtitleStyle,
+              ),
+            )
+          else
+            Text(
+              subtitle,
+              textAlign: TextAlign.center,
+              maxLines: 3,
+              style: subtitleStyle,
             ),
-          ),
         ],
       ),
     );
@@ -4508,7 +5252,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
       return _buildPlanCard(0, controller);
     }
     return Padding(
-      padding: const EdgeInsets.only(top: 4),
+      padding: EdgeInsets.only(top: widget.showOnboardingLifetimeExit ? 16 : 4),
       child: IntrinsicHeight(
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -4652,6 +5396,64 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
     return '';
   }
 
+  bool get _lifetimePlanSelected {
+    if (_products.isEmpty ||
+        selectedindex < 0 ||
+        selectedindex >= _products.length) {
+      return false;
+    }
+    return _isLifetimeProductId(_products[selectedindex].id);
+  }
+
+  /// Display only. 6 Months 1,000, 1 Year 2,000, Lifetime 5,000.
+  String get _oneTimeCreditLine {
+    if (_products.isEmpty ||
+        selectedindex < 0 ||
+        selectedindex >= _products.length) {
+      return '2,000 AI Credits Included';
+    }
+    final id = _products[selectedindex].id;
+    if (_isLifetimeProductId(id)) return '5,000 AI credits, earn more free';
+    if (_isSixMonthProductId(id)) return '1,000 AI Credits Included';
+    return '2,000 AI Credits Included';
+  }
+
+  Widget _buildOneTimeCreditLine() {
+    return Padding(
+      padding: const EdgeInsets.symmetric(horizontal: 20),
+      child: Container(
+        width: double.infinity,
+        padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+        decoration: BoxDecoration(
+          color: const Color(0xFFFFF4E4),
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Row(
+          mainAxisAlignment: MainAxisAlignment.center,
+          children: [
+            const Icon(
+              Icons.card_giftcard,
+              size: 16,
+              color: Color(0xFFE08A1C),
+            ),
+            const SizedBox(width: 8),
+            Flexible(
+              child: Text(
+                _oneTimeCreditLine,
+                textAlign: TextAlign.center,
+                style: const TextStyle(
+                  fontSize: 13,
+                  fontWeight: FontWeight.w700,
+                  color: Color(0xFFC56A12),
+                ),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
   String get _currentBonusLabel {
     String label = "Get 5,000 Bonus credits with this plan";
     if (_products.isNotEmpty &&
@@ -4659,7 +5461,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
         selectedindex < _products.length) {
       final currentId = _products[selectedindex].id;
       if (_isSixMonthProductId(currentId)) {
-        label = "Get 500 Bonus credits with this plan";
+        label = "Get 1,000 Bonus credits with this plan";
       } else if (_isOneYearProductId(currentId)) {
         label = "Get 1,000 Bonus credits with this plan";
       } else if (_isLifetimeProductId(currentId)) {
@@ -4676,7 +5478,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
         selectedindex < _products.length) {
       final currentId = _products[selectedindex].id;
       if (_isSixMonthProductId(currentId)) {
-        highlight = "500 Bonus credits";
+        highlight = "1,000 Bonus credits";
       } else if (_isOneYearProductId(currentId)) {
         highlight = "1,000 Bonus credits";
       } else if (_isLifetimeProductId(currentId)) {
@@ -4741,6 +5543,7 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
   }
 
   Widget _buildPlanCard(int index, DashBoardController controller) {
+    final oneTimeUi = widget.showOnboardingLifetimeExit;
     final isSelected = selectedindex == index;
     final discountedPrice = _getDiscountedPrice(_products[index], controller);
     final badgeText = _getBadgeText(index, controller);
@@ -4767,7 +5570,13 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
     final border = isSelected ? themedAccent : Colors.grey.shade300;
 
     String? bottomBanner;
-    if (isTwoYear) {
+    if (oneTimeUi) {
+      if (isSelected) {
+        bottomBanner = 'SELECTED';
+      } else if (isLifetime) {
+        bottomBanner = 'PAY ONCE';
+      }
+    } else if (isTwoYear) {
       bottomBanner = 'LOWEST COST';
     } else if (isSelected && isOneYear && badgeText != null) {
       bottomBanner = badgeText.toUpperCase();
@@ -4784,24 +5593,38 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
       badgeWidget = Container(
         padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 5),
         decoration: BoxDecoration(
-          color: accent,
+          color: oneTimeUi ? themedAccent : accent,
           borderRadius: BorderRadius.circular(14),
           boxShadow: [
             BoxShadow(
-              color: accent.withValues(alpha: 0.35),
+              color: (oneTimeUi ? themedAccent : accent).withValues(alpha: 0.35),
               blurRadius: 4,
               offset: const Offset(0, 2),
             ),
           ],
         ),
-        child: Text(
-          badgeLabel,
-          style: const TextStyle(
-            fontSize: 8,
-            fontWeight: FontWeight.w700,
-            color: Colors.white,
-            letterSpacing: 0.3,
-          ),
+        child: Row(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            if (oneTimeUi && (isOneYear || isLongTerm)) ...[
+              Icon(
+                isOneYear ? Icons.star_rounded : Icons.emoji_events_rounded,
+                size: 12,
+                color: Colors.white,
+              ),
+              const SizedBox(width: 3),
+            ],
+            Text(
+              badgeLabel,
+              maxLines: 1,
+              style: const TextStyle(
+                fontSize: 9,
+                fontWeight: FontWeight.w800,
+                color: Colors.white,
+                letterSpacing: 0.3,
+              ),
+            ),
+          ],
         ),
       );
     }
@@ -4811,17 +5634,28 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
         setState(() {
           selectedindex = index;
         });
+        if (index >= 0 && index < _products.length) {
+          final planId = _products[index].id;
+          final meta = _mpPriceMeta(planId);
+          unawaited(MixpanelAnalyticsService.trackPaywallPlanSelected(
+            paywallId: _mpPaywallId,
+            paywallType: _mpPaywallType,
+            planId: planId,
+            isTrial: meta.isTrial,
+            trigger: _mpTrigger,
+          ));
+        }
       },
       borderRadius: BorderRadius.circular(14),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.stretch,
+      child: Stack(
+        clipBehavior: Clip.none,
         children: [
-          SizedBox(
-            height: 24,
-            child: hasBadge ? Center(child: badgeWidget) : null,
-          ),
-          Expanded(
-            child: Container(
+          Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (!oneTimeUi) const SizedBox(height: 24),
+              Expanded(
+                child: Container(
               decoration: BoxDecoration(
                 color: bg,
                 borderRadius: BorderRadius.circular(14),
@@ -4881,45 +5715,60 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
                             fit: BoxFit.contain,
                           ),
                           const Spacer(),
-                          SizedBox(
-                            height: _kPlanPriceBlockHeight,
-                            width: double.infinity,
-                            child: Column(
-                              mainAxisAlignment: MainAxisAlignment.end,
-                              children: [
-                                SizedBox(
-                                  height: 14,
-                                  child: discountedPrice.isNotEmpty
-                                      ? Text(
-                                          discountedPrice,
-                                          textAlign: TextAlign.center,
-                                          style: TextStyle(
-                                            fontSize: 10,
-                                            height: 1.1,
-                                            color: isSelected
-                                                ? accent.withValues(alpha: 0.65)
-                                                : Colors.grey.shade500,
-                                            decoration:
-                                                TextDecoration.lineThrough,
-                                          ),
-                                        )
-                                      : null,
-                                ),
-                                Text(
-                                  _products[index].price,
-                                  textAlign: TextAlign.center,
-                                  style: TextStyle(
-                                    fontSize: 17,
-                                    height: 1.1,
-                                    fontWeight: FontWeight.w800,
-                                    color: isSelected && !isSixMonth
-                                        ? accent
-                                        : _paywallInk,
+                          if (oneTimeUi)
+                            Text(
+                              _products[index].price,
+                              textAlign: TextAlign.center,
+                              style: TextStyle(
+                                fontSize: 17,
+                                height: 1.1,
+                                fontWeight: FontWeight.w800,
+                                color: isSelected && !isSixMonth
+                                    ? accent
+                                    : _paywallInk,
+                              ),
+                            )
+                          else
+                            SizedBox(
+                              height: _kPlanPriceBlockHeight,
+                              width: double.infinity,
+                              child: Column(
+                                mainAxisAlignment: MainAxisAlignment.end,
+                                children: [
+                                  SizedBox(
+                                    height: 14,
+                                    child: discountedPrice.isNotEmpty
+                                        ? Text(
+                                            discountedPrice,
+                                            textAlign: TextAlign.center,
+                                            style: TextStyle(
+                                              fontSize: 10,
+                                              height: 1.1,
+                                              color: isSelected
+                                                  ? accent.withValues(
+                                                      alpha: 0.65)
+                                                  : Colors.grey.shade500,
+                                              decoration:
+                                                  TextDecoration.lineThrough,
+                                            ),
+                                          )
+                                        : null,
                                   ),
-                                ),
-                              ],
+                                  Text(
+                                    _products[index].price,
+                                    textAlign: TextAlign.center,
+                                    style: TextStyle(
+                                      fontSize: 17,
+                                      height: 1.1,
+                                      fontWeight: FontWeight.w800,
+                                      color: isSelected && !isSixMonth
+                                          ? accent
+                                          : _paywallInk,
+                                    ),
+                                  ),
+                                ],
+                              ),
                             ),
-                          ),
                         ],
                       ),
                     ),
@@ -4930,25 +5779,55 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
                     child: bottomBanner != null
                         ? DecoratedBox(
                             decoration: BoxDecoration(
-                              color: isOneYear
-                                  ? themedAccent
-                                  : bannerAccent.withValues(alpha: 0.14),
+                              color: oneTimeUi
+                                  ? (isOneYear
+                                      ? const Color(0xFFF3E8FA)
+                                      : isLifetime
+                                          ? const Color(0xFFE7F6E4)
+                                          : themedAccent.withValues(alpha: 0.12))
+                                  : (isOneYear
+                                      ? themedAccent
+                                      : bannerAccent.withValues(alpha: 0.14)),
                               borderRadius: const BorderRadius.only(
                                 bottomLeft: Radius.circular(12),
                                 bottomRight: Radius.circular(12),
                               ),
                             ),
                             child: Center(
-                              child: Text(
-                                bottomBanner,
-                                textAlign: TextAlign.center,
-                                style: TextStyle(
-                                  fontSize: 10,
-                                  fontWeight: FontWeight.w800,
-                                  color: isOneYear ? Colors.white : bannerAccent,
-                                  letterSpacing: 0.5,
-                                ),
-                              ),
+                              child: oneTimeUi
+                                  ? Row(
+                                      mainAxisAlignment:
+                                          MainAxisAlignment.center,
+                                      children: [
+                                        if (isSelected) ...[
+                                          Icon(Icons.check_circle,
+                                              size: 13, color: accent),
+                                          const SizedBox(width: 4),
+                                        ],
+                                        Text(
+                                          bottomBanner,
+                                          textAlign: TextAlign.center,
+                                          style: TextStyle(
+                                            fontSize: 10,
+                                            fontWeight: FontWeight.w800,
+                                            color: accent,
+                                            letterSpacing: 0.4,
+                                          ),
+                                        ),
+                                      ],
+                                    )
+                                  : Text(
+                                      bottomBanner,
+                                      textAlign: TextAlign.center,
+                                      style: TextStyle(
+                                        fontSize: 10,
+                                        fontWeight: FontWeight.w800,
+                                        color: isOneYear
+                                            ? Colors.white
+                                            : bannerAccent,
+                                        letterSpacing: 0.5,
+                                      ),
+                                    ),
                             ),
                           )
                         : null,
@@ -4957,6 +5836,21 @@ class _SubscriptionScreenState extends State<SubscriptionScreen>
               ),
             ),
           ),
+        ],
+      ),
+          if (hasBadge && badgeWidget != null)
+            Positioned(
+              top: oneTimeUi ? -11 : 0,
+              left: 2,
+              right: 2,
+              height: oneTimeUi ? null : 24,
+              child: Center(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: badgeWidget,
+                ),
+              ),
+            ),
         ],
       ),
     );

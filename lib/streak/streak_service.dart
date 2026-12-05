@@ -1,6 +1,10 @@
 // Streak: 1 day added when user uses AI Chat or Prayer Guidance that day.
 // Consecutive days = streak. Missing a day resets to 1.
 
+import 'dart:async';
+
+import 'package:biblebookapp/services/analytics/mixpanel_analytics_service.dart';
+import 'package:biblebookapp/services/analytics/mixpanel_event_names.dart';
 import 'package:biblebookapp/services/wallet_service.dart';
 import 'package:biblebookapp/home_widget/bible_home_widget.dart';
 import 'package:biblebookapp/live_activity/live_activity_queue.dart';
@@ -41,6 +45,7 @@ class StreakService {
 
     final now = DateTime.now();
     int newCount = 1;
+    var broken = false;
 
     if (lastStr != null && lastStr.isNotEmpty) {
       try {
@@ -51,8 +56,10 @@ class StreakService {
 
         if (diffDays == 1) {
           newCount = count + 1;
+        } else if (diffDays > 1) {
+          broken = true;
         }
-        // else diffDays > 1 or < 0: reset to 1
+        // else diffDays < 0: reset to 1
       } catch (_) {}
     }
 
@@ -60,8 +67,21 @@ class StreakService {
         SharPreferences.streakLastActivityDate, today);
     await SharPreferences.setInt(SharPreferences.streakCount, newCount);
 
+    if (broken && count > 0) {
+      unawaited(MixpanelAnalyticsService.trackStreakBroken(streakDay: count));
+    }
+    unawaited(
+      MixpanelAnalyticsService.trackStreakContinued(streakDay: newCount),
+    );
+
     if (newCount == 7) {
-      await WalletService.addCredits(100);
+      final balance = await WalletService.addCredits(100);
+      unawaited(MixpanelAnalyticsService.trackAiCreditsGranted(
+        creditsAdded: 100,
+        reason: MixpanelEnums.creditsEarned,
+        planId: 'streak_7',
+        creditsBalanceAfter: balance,
+      ));
     }
 
     // UI mirror only — never affects streak calculation above.

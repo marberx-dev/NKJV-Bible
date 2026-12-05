@@ -9,4 +9,7 @@ class AssetsConstants {
   static String dbPasswordKey = 'ENCRYPTION_KEY';
   static String clientid = 'CLIENTID';
   static String clientSecret = 'CLIENTSECRET';
+  static String mixpanelProdTokenKey = 'MIXPANEL_PROD_TOKEN';
+  static String mixpanelTestTokenKey = 'MIXPANEL_TEST_TOKEN';
+  static String mixpanelUseProdKey = 'MIXPANEL_USE_PROD';
 }

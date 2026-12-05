@@ -1,8 +1,12 @@
+import 'dart:async';
+
 import 'package:biblebookapp/Model/bookMarkModel.dart';
 import 'package:biblebookapp/Model/saveNotesModel.dart';
 import 'package:biblebookapp/Model/verseBookContentModel.dart';
 import 'package:biblebookapp/controller/dpProvider.dart';
+import 'package:biblebookapp/services/analytics/mixpanel_analytics_service.dart';
 import 'package:biblebookapp/utils/debugprint.dart';
+import 'package:biblebookapp/view/screens/dashboard/constants.dart';
 import 'package:flutter/widgets.dart';
 
 class HomeContentEditProvider extends ChangeNotifier {
@@ -46,6 +50,12 @@ class HomeContentEditProvider extends ChangeNotifier {
       await DBHelper().insertBookmark(bookmarkModel);
       _isBookmarked = true;
       showDialog("Marked Successfully!");
+      unawaited(MixpanelAnalyticsService.trackBookmarkAdded(
+        bibleVersion: BibleInfo.bible_shortName,
+        book: bookmarkModel.bookName ?? '',
+        chapter: (bookmarkModel.chapterNum ?? 0).toInt(),
+        verse: (bookmarkModel.verseNum ?? 0).toInt(),
+      ));
     }
 
     notifyListeners();
@@ -142,6 +152,12 @@ class HomeContentEditProvider extends ChangeNotifier {
 
         _isNoted = true;
         onSuccess();
+        unawaited(MixpanelAnalyticsService.trackNoteAdded(
+          bibleVersion: BibleInfo.bible_shortName,
+          book: noteModel.bookName ?? '',
+          chapter: (noteModel.chapterNum ?? 0).toInt(),
+          verse: (noteModel.verseNum ?? 0).toInt(),
+        ));
       }
     }
 
