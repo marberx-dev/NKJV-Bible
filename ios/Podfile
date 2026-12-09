@@ -1,0 +1,166 @@
+# Uncomment this line to define a global platform for your project
+platform :ios, '15.0'
+
+# CocoaPods analytics sends network stats synchronously affecting flutter build latency.
+ENV['COCOAPODS_DISABLE_STATS'] = 'true'
+
+project 'Runner', {
+  'Debug' => :debug,
+  'Profile' => :release,
+  'Release' => :release,
+}
+
+def flutter_root
+  generated_xcode_build_settings_path = File.expand_path(File.join('..', 'Flutter', 'Generated.xcconfig'), __FILE__)
+  unless File.exist?(generated_xcode_build_settings_path)
+    raise "#{generated_xcode_build_settings_path} must exist. If you're running pod install manually, make sure flutter pub get is executed first"
+  end
+
+  File.foreach(generated_xcode_build_settings_path) do |line|
+    matches = line.match(/FLUTTER_ROOT\=(.*)/)
+    return matches[1].strip if matches
+  end
+  raise "FLUTTER_ROOT not found in #{generated_xcode_build_settings_path}. Try deleting Generated.xcconfig, then run flutter pub get"
+end
+
+require File.expand_path(File.join('packages', 'flutter_tools', 'bin', 'podhelper'), flutter_root)
+
+flutter_ios_podfile_setup
+
+target 'Runner' do
+  use_frameworks!
+  use_modular_headers!
+
+  flutter_install_all_ios_pods File.dirname(File.realpath(__FILE__))
+end
+
+
+# post_install do |installer|
+#   installer.pods_project.targets.each do |target|
+#     target.build_configurations.each do |config|
+#       config.build_settings['CODE_SIGNING_ALLOWED'] = 'NO'
+#     end
+#   end
+# end
+# post_install do |installer|
+#   installer.pods_project.targets.each do |target|
+#     flutter_additional_ios_build_settings(target)
+#   end
+# end
+# post_install do |installer|
+#   installer.pods_project.targets.each do |target|
+#     if target.name == 'FMDB-SQLCipher'
+#       target.build_configurations.each do |config|
+#         config.build_settings['PRODUCT_NAME'] = 'FMDBSQLCipher'
+#       end
+#     end
+#     flutter_additional_ios_build_settings(target)
+#   end
+# end
+post_install do |installer|
+  installer.pods_project.build_configurations.each do |config|
+    current = config.build_settings['IPHONEOS_DEPLOYMENT_TARGET']
+    if current.nil? || current.to_f < 15.0
+      config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '15.0'
+    end
+  end
+
+  installer.pods_project.targets.each do |target|
+    # Handle FMDB-SQLCipher renaming
+    if target.name == 'FMDB-SQLCipher'
+      target.build_configurations.each do |config|
+        config.build_settings['PRODUCT_NAME'] = 'FMDBSQLCipher'
+      end
+    end
+
+    # Flutter default iOS build settings
+    flutter_additional_ios_build_settings(target)
+
+    # Permission Handler configuration
+    target.build_configurations.each do |config|
+      config.build_settings['GCC_PREPROCESSOR_DEFINITIONS'] ||= [
+        '$(inherited)',
+
+        ## dart: PermissionGroup.calendar
+        # 'PERMISSION_EVENTS=1',
+
+        ## dart: PermissionGroup.reminders
+        # 'PERMISSION_REMINDERS=1',
+
+        ## dart: PermissionGroup.contacts
+        # 'PERMISSION_CONTACTS=1',
+
+        ## dart: PermissionGroup.camera
+        # 'PERMISSION_CAMERA=1',
+
+        ## dart: PermissionGroup.microphone
+        # 'PERMISSION_MICROPHONE=1',
+
+        ## dart: PermissionGroup.speech
+        # 'PERMISSION_SPEECH_RECOGNIZER=1',
+
+        ## dart: PermissionGroup.photos
+        'PERMISSION_PHOTOS=1',
+
+        ## dart: [PermissionGroup.location, PermissionGroup.locationAlways, PermissionGroup.locationWhenInUse]
+        # 'PERMISSION_LOCATION=1',
+
+        ## dart: PermissionGroup.notification
+        'PERMISSION_NOTIFICATIONS=1',
+
+        ## dart: PermissionGroup.mediaLibrary
+        # 'PERMISSION_MEDIA_LIBRARY=1',
+
+        ## dart: PermissionGroup.sensors
+        # 'PERMISSION_SENSORS=1',
+
+        ## dart: PermissionGroup.bluetooth
+        # 'PERMISSION_BLUETOOTH=1',
+
+        ## dart: PermissionGroup.appTrackingTransparency
+        # 'PERMISSION_APP_TRACKING_TRANSPARENCY=1',
+
+        ## dart: PermissionGroup.criticalAlerts
+        # 'PERMISSION_CRITICAL_ALERTS=1'
+      ]
+
+      # Podspecs still declare iOS 9–14. Xcode 26 rejects those targets.
+      # Set this after Flutter's pod settings so they do not put the old value back.
+      current = config.build_settings['IPHONEOS_DEPLOYMENT_TARGET']
+      if current.nil? || current.to_f < 15.0
+        config.build_settings['IPHONEOS_DEPLOYMENT_TARGET'] = '15.0'
+      end
+    end
+  end
+
+  # iOS 18+ SDK deprecates StoreKit 1 types (SKProduct, etc.). The published
+  # in_app_purchase_storekit pod still references them; Xcode may treat that as
+  # a build failure. Relax only for this pod (not all pods).
+  installer.pods_project.targets.each do |target|
+    next unless target.name == 'in_app_purchase_storekit'
+
+    target.build_configurations.each do |config|
+      config.build_settings['GCC_TREAT_WARNINGS_AS_ERRORS'] = 'NO'
+      config.build_settings['GCC_WARN_ABOUT_DEPRECATED_FUNCTIONS'] = 'NO'
+      config.build_settings['CLANG_WARN_DEPRECATED_OBJC_IMPLEMENTATIONS'] = 'NO'
+
+      %w[OTHER_CFLAGS OTHER_CPLUSPLUSFLAGS].each do |key|
+        flags = config.build_settings[key] || '$(inherited)'
+        flags = [flags].flatten.compact
+        flags.unshift('$(inherited)') unless flags.include?('$(inherited)')
+        unless flags.any? { |f| f.to_s.include?('deprecated-declarations') }
+          flags << '-Wno-deprecated-declarations'
+        end
+        config.build_settings[key] = flags.uniq
+      end
+
+      swift = config.build_settings['OTHER_SWIFT_FLAGS'] || '$(inherited)'
+      swift = [swift].flatten.compact
+      swift.unshift('$(inherited)') unless swift.include?('$(inherited)')
+      unless swift.any? { |f| f.to_s.include?('deprecated-declarations') }
+        swift.push('-Xcc', '-Wno-deprecated-declarations')
+      end
+      config.build_settings['OTHER_SWIFT_FLAGS'] = swift.uniq
+    end
+  end
+end
