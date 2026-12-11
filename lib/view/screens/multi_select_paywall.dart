@@ -135,9 +135,8 @@ class _MultiSelectPaywallState extends State<MultiSelectPaywall> {
   /// its prices always come from the store.
   bool _exitOfferIntroFromStore = false;
 
-  /// "I want to try the app for free" switch. Always on while a trial plan
-  /// (1 Month / 1 Year) is selected; switching it off selects Lifetime.
-  final bool _remind = true;
+  /// "I want to try the app for free" switch. On while a trial plan
+  /// (1 Month / 1 Year) is selected; off when Lifetime is selected.
 
   bool get _exitOfferEnabled =>
       widget.checkad == 'onboard' &&
@@ -2355,7 +2354,7 @@ class _MultiSelectPaywallState extends State<MultiSelectPaywall> {
   /// Card 2303: switching it off selects the Lifetime plan (no trial). To
   /// get the trial back the user taps 1 Month or 1 Year.
   Widget _buildReassureRow(bool isTablet) {
-    final life = _sel == _PwCard.lifetime;
+    final trialOn = _sel != _PwCard.lifetime;
     final textStyle = TextStyle(
       fontSize: isTablet ? 14 : 12,
       fontWeight: FontWeight.w700,
@@ -2373,31 +2372,21 @@ class _MultiSelectPaywallState extends State<MultiSelectPaywall> {
       ),
       child: Row(
         children: [
-          if (life) ...[
-            const Icon(Icons.all_inclusive, size: 16, color: _goldDeep),
-            const SizedBox(width: 8),
-          ],
           Expanded(
             child: ExcludeSemantics(
-              excluding: !life,
               child: Text(
-                life
-                    ? 'Unlocks on every device you sign in to.'
-                    : 'I want to try the app for free',
+                'I want to try the app for free',
                 style: textStyle,
               ),
             ),
           ),
-          if (!life) ...[
-            const SizedBox(width: 8),
-            _TrialSwitch(on: _remind),
-          ],
+          const SizedBox(width: 8),
+          _TrialSwitch(on: trialOn),
         ],
       ),
     );
-    if (life) return box;
     return Semantics(
-      toggled: _remind,
+      toggled: trialOn,
       label: 'I want to try the app for free',
       child: GestureDetector(
         behavior: HitTestBehavior.opaque,
@@ -2408,6 +2397,15 @@ class _MultiSelectPaywallState extends State<MultiSelectPaywall> {
   }
 
   void _toggleRemind() {
+    if (_sel == _PwCard.lifetime) {
+      setState(() {
+        _sel = _PwCard.ai;
+        _dur = _AiDur.oneYear;
+      });
+      unawaited(MixpanelAnalyticsService.trackTrialReminderToggled(on: true));
+      _trackPlanSelected(_selectedAiProduct);
+      return;
+    }
     // Card 2303: "I don't want the free trial" = pay once, so Lifetime.
     setState(() => _sel = _PwCard.lifetime);
     unawaited(MixpanelAnalyticsService.trackTrialReminderToggled(on: false));
